@@ -1613,7 +1613,7 @@ VOID _ui_init (
 	_ui_main_layout (hwnd_main);
 }
 
-VOID _ui_uninit (
+VOID _ui_release_cache (
 	VOID
 )
 {
@@ -1626,7 +1626,16 @@ VOID _ui_uninit (
 		g_ui.mem_dc = NULL;
 		g_ui.mem_bmp = NULL;
 		g_ui.mem_old_bmp = NULL;
+		g_ui.mem_w = 0;
+		g_ui.mem_h = 0;
 	}
+}
+
+VOID _ui_uninit (
+	VOID
+)
+{
+	_ui_release_cache ();
 
 	DeleteObject (g_ui.f_card_title);
 	DeleteObject (g_ui.f_pct);

@@ -1962,6 +1962,15 @@ INT_PTR CALLBACK DlgProc (
 			break;
 		}
 
+		case WM_SHOWWINDOW:
+		{
+			// free the cached back buffer while sitting in the tray
+			if (!wparam)
+				_ui_release_cache ();
+
+			break;
+		}
+
 		case WM_DPICHANGED:
 		{
 			LONG dpi_value;

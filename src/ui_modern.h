@@ -16,6 +16,11 @@ VOID _ui_uninit (
 	VOID
 );
 
+// Free the cached back buffer (called when the window goes to the tray)
+VOID _ui_release_cache (
+	VOID
+);
+
 // Lightweight CPU sampler (GetSystemTimes)
 ULONG _ui_update_cpu (
 	VOID
