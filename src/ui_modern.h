@@ -5,7 +5,7 @@
 
 #include "main.h"
 
-#define UI_FLYOUT_TIMER_ID 2048
+#define UI_STATUS_TIMER_ID 2049
 
 // Lifecycle
 VOID _ui_init (
@@ -25,11 +25,22 @@ ULONG _ui_get_cpu (
 	VOID
 );
 
-// Update cached metrics & repaint main window + flyout
+// Update cached metrics & repaint main window
 VOID _ui_update_metrics (
 	_In_ HWND hwnd_main,
 	_In_ PR_MEMORY_INFO mem_info,
 	_In_ ULONG cpu_percent
+);
+
+// Clean status visual feedback on the Clean button
+VOID _ui_notify_cleaned (
+	_In_ HWND hwnd_main,
+	_In_ ULONG64 freed_bytes
+);
+
+VOID _ui_on_timer (
+	_In_ HWND hwnd_main,
+	_In_ UINT_PTR timer_id
 );
 
 // Main window custom UI handlers
@@ -64,25 +75,10 @@ BOOLEAN _ui_main_ishover (
 	VOID
 );
 
-// Dual-line Scheme A tray icon (RAM top / CPU bottom)
+// Dual-line full-size squircle tray icon (RAM top / CPU bottom)
 HICON _ui_iconcreate_dual (
 	_In_ ULONG ram_percent,
 	_In_ ULONG cpu_percent,
 	_In_ ULONG warn_level,
 	_In_ ULONG danger_level
-);
-
-// Tray hover flyout popup (3 circular rings + Clean Memory button)
-VOID _ui_flyout_show (
-	_In_ HWND hwnd_main,
-	_In_ ULONG warn_level,
-	_In_ ULONG danger_level
-);
-
-VOID _ui_flyout_hide (
-	VOID
-);
-
-VOID _ui_flyout_redraw (
-	VOID
 );

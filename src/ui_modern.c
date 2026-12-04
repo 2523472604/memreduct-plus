@@ -1,10 +1,8 @@
 // Mem Reduct+ Modern UI & CPU Monitor Extension
-// Pure Win32 + dynamic GDI+ Flat API (zero core memory-cleaning changes)
+// Pure Win32 + dynamic GDI+ Flat API (ultra-lightweight, zero core logic changes)
 
 #include "ui_modern.h"
 #include "rapp.h"
-
-#include <shellapi.h>
 
 #define UI_MIN(a, b) (((a) < (b)) ? (a) : (b))
 #define UI_MAX(a, b) (((a) > (b)) ? (a) : (b))
@@ -54,8 +52,6 @@ typedef GpStatus (WINAPI *PFN_GdipAddPathArc)(GpPath*, FLOAT, FLOAT, FLOAT, FLOA
 typedef GpStatus (WINAPI *PFN_GdipClosePathFigure)(GpPath*);
 typedef GpStatus (WINAPI *PFN_GdipFillPath)(GpGraphics*, PVOID, GpPath*);
 typedef GpStatus (WINAPI *PFN_GdipDrawPath)(GpGraphics*, GpPen*, GpPath*);
-
-typedef HRESULT (WINAPI *PFN_DwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
 
 typedef struct _GP_API
 {
@@ -112,22 +108,24 @@ static const UI_REGION_ITEM g_regions[UI_REGION_COUNT] = {
 };
 
 // ---------------------------------------------------------------------------
+// Clean Button State
+// ---------------------------------------------------------------------------
+
+typedef enum _UI_CLEAN_STATE
+{
+	UI_CLEAN_IDLE = 0,
+	UI_CLEAN_BUSY = 1,
+	UI_CLEAN_DONE = 2
+} UI_CLEAN_STATE;
+
+// ---------------------------------------------------------------------------
 // Module State
 // ---------------------------------------------------------------------------
 
 typedef struct _UI_STATE
 {
 	GP_API gp;
-	HMODULE hdwm;
-	PFN_DwmSetWindowAttribute fn_DwmSetWindowAttribute;
-
 	HWND hwnd_main;
-	HWND hwnd_flyout;
-	BOOLEAN flyout_registered;
-	BOOLEAN flyout_visible;
-	BOOLEAN flyout_btn_hover;
-	RECT flyout_btn_rect;
-	RECT flyout_tray_rect;
 
 	// CPU sampling state
 	ULONG64 prev_idle;
@@ -141,6 +139,10 @@ typedef struct _UI_STATE
 	ULONG warn_level;
 	ULONG danger_level;
 
+	// Clean button status feedback
+	UI_CLEAN_STATE clean_state;
+	WCHAR clean_status_text[64];
+
 	// Main window hit-test rectangles
 	RECT region_rects[UI_REGION_COUNT];
 	RECT clean_btn_rect;
@@ -150,8 +152,6 @@ typedef struct _UI_STATE
 } UI_STATE;
 
 static UI_STATE g_ui = {0};
-
-#define UI_FLYOUT_CLASS L"MemReductModernFlyout"
 
 // ---------------------------------------------------------------------------
 // Color & GDI+ Drawing Helpers
@@ -512,416 +512,55 @@ ULONG _ui_get_cpu (
 }
 
 // ---------------------------------------------------------------------------
-// Flyout Popup Window (Win11 rounded hover card + 3 rings + Clean button)
+// Clean Status Feedback
 // ---------------------------------------------------------------------------
 
-static VOID _ui_apply_dwm_style (
-	_In_ HWND hwnd,
-	_In_ BOOLEAN is_dark
-)
-{
-	DWORD corner_pref = 2; // DWMWCP_ROUND
-	BOOL dark_val = is_dark ? TRUE : FALSE;
-
-	if (!g_ui.fn_DwmSetWindowAttribute)
-		return;
-
-	g_ui.fn_DwmSetWindowAttribute (hwnd, 33, &corner_pref, sizeof (corner_pref));
-	g_ui.fn_DwmSetWindowAttribute (hwnd, 20, &dark_val, sizeof (dark_val));
-}
-
-static VOID _ui_flyout_paint (
-	_In_ HWND hwnd,
-	_In_ HDC hdc_out
-)
-{
-	RECT rc;
-	HDC hdc;
-	HBITMAP hbmp;
-	HGDIOBJ old_bmp;
-	GpGraphics* gp = NULL;
-	LONG dpi;
-	BOOLEAN is_dark;
-	COLORREF clr_bg, clr_card, clr_border, clr_text, clr_muted, clr_track, clr_btn;
-	HFONT f_title, f_pct, f_sub, f_btn;
-	WCHAR buf[64];
-	WCHAR s_used[32];
-	INT pad, header_h, btn_h, card_top, card_h, w, h;
-	INT ring_w, i;
-
-	GetClientRect (hwnd, &rc);
-	w = rc.right - rc.left;
-	h = rc.bottom - rc.top;
-
-	if (w <= 0 || h <= 0)
-		return;
-
-	dpi = _r_dc_getwindowdpi (hwnd);
-	is_dark = _r_theme_isenabled ();
-
-	clr_bg     = is_dark ? RGB (0x18, 0x1A, 0x20) : RGB (0xF5, 0xF7, 0xFA);
-	clr_card   = is_dark ? RGB (0x20, 0x23, 0x2B) : RGB (0xFF, 0xFF, 0xFF);
-	clr_border = is_dark ? RGB (0x34, 0x39, 0x47) : RGB (0xD8, 0xE0, 0xEC);
-	clr_text   = is_dark ? RGB (0xF1, 0xF5, 0xF9) : RGB (0x0F, 0x17, 0x2A);
-	clr_muted  = is_dark ? RGB (0x94, 0xA3, 0xB8) : RGB (0x64, 0x74, 0x8B);
-	clr_track  = is_dark ? RGB (0x2F, 0x34, 0x41) : RGB (0xE2, 0xE8, 0xF0);
-	clr_btn    = is_dark
-		? (g_ui.flyout_btn_hover ? RGB (0x1D, 0x4E, 0xD8) : RGB (0x25, 0x63, 0xEB))
-		: (g_ui.flyout_btn_hover ? RGB (0x1F, 0x29, 0x37) : RGB (0x11, 0x18, 0x27));
-
-	hdc = CreateCompatibleDC (hdc_out);
-	hbmp = CreateCompatibleBitmap (hdc_out, w, h);
-	old_bmp = SelectObject (hdc, hbmp);
-
-	_r_dc_fillrect (hdc, &rc, clr_bg);
-
-	if (g_ui.gp.ready && g_ui.gp.fn_CreateFromHDC (hdc, &gp) == GP_OK && gp)
-		g_ui.gp.fn_SetSmoothingMode (gp, GP_SMOOTHING_ANTIALIAS);
-
-	f_title = _ui_create_font (dpi, 9, FW_SEMIBOLD);
-	f_pct   = _ui_create_font (dpi, 10, FW_BOLD);
-	f_sub   = _ui_create_font (dpi, 8, FW_NORMAL);
-	f_btn   = _ui_create_font (dpi, 9, FW_SEMIBOLD);
-
-	pad = _r_dc_getdpi (12, dpi);
-	header_h = _r_dc_getdpi (22, dpi);
-	btn_h = _r_dc_getdpi (30, dpi);
-
-	if (gp)
-		_ui_gp_round_rect (gp, 0.5f, 0.5f, (FLOAT)(w - 1), (FLOAT)(h - 1), (FLOAT)_r_dc_getdpi (8, dpi), 0, _ui_argb (255, clr_border), 1.0f);
-
-	// Header
-	{
-		RECT r_hdr = { pad, pad - _r_dc_getdpi (2, dpi), w - pad, pad + header_h };
-		_ui_draw_text (hdc, f_title, clr_text, L"Mem Reduct+", &r_hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-		_r_str_printf (buf, RTL_NUMBER_OF (buf), L"\u5DE5\u4F5C\u96C6 %lu%%", g_ui.mem_info.system_cache.percent);
-		_ui_draw_text (hdc, f_sub, clr_muted, buf, &r_hdr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-	}
-
-	// 3-Ring Panel
-	card_top = pad + header_h + _r_dc_getdpi (4, dpi);
-	card_h = h - card_top - btn_h - pad * 2;
-
-	if (gp)
-	{
-		_ui_gp_round_rect (
-			gp,
-			(FLOAT)pad,
-			(FLOAT)card_top,
-			(FLOAT)(w - pad * 2),
-			(FLOAT)card_h,
-			(FLOAT)_r_dc_getdpi (8, dpi),
-			_ui_argb (255, clr_card),
-			_ui_argb (255, clr_border),
-			1.0f
-		);
-	}
-
-	ring_w = (w - pad * 2) / 3;
-
-	for (i = 0; i < 3; i++)
-	{
-		ULONG pct;
-		COLORREF ring_clr;
-		LPCWSTR title_s;
-		WCHAR sub_s[48];
-		INT col_x = pad + i * ring_w;
-		FLOAT cx = (FLOAT)(col_x + ring_w / 2);
-		FLOAT cy = (FLOAT)(card_top + _r_dc_getdpi (44, dpi));
-		FLOAT rad = (FLOAT)_r_dc_getdpi (26, dpi);
-		FLOAT sw = (FLOAT)_r_dc_getdpi (5, dpi);
-		RECT r_pct, r_lbl, r_sub;
-
-		if (i == 0)
-		{
-			pct = g_ui.mem_info.physical_memory.percent;
-			ring_clr = _ui_ram_color (pct, g_ui.warn_level, g_ui.danger_level);
-			title_s = L"\u7269\u7406\u5185\u5B58";
-			_ui_format_gb (s_used, RTL_NUMBER_OF (s_used), g_ui.mem_info.physical_memory.used_bytes);
-			_r_str_printf (sub_s, RTL_NUMBER_OF (sub_s), L"%s", s_used);
-		}
-		else if (i == 1)
-		{
-			pct = g_ui.mem_info.page_file.percent;
-			ring_clr = _ui_vmem_color (pct, g_ui.warn_level, g_ui.danger_level);
-			title_s = L"\u865A\u62DF\u5185\u5B58";
-			_ui_format_gb (s_used, RTL_NUMBER_OF (s_used), g_ui.mem_info.page_file.used_bytes);
-			_r_str_printf (sub_s, RTL_NUMBER_OF (sub_s), L"%s", s_used);
-		}
-		else
-		{
-			pct = g_ui.cpu_percent;
-			ring_clr = _ui_cpu_color (pct);
-			title_s = L"CPU";
-			_r_str_printf (sub_s, RTL_NUMBER_OF (sub_s), L"\u7A7A\u95F2 %lu%%", 100 - (pct > 100 ? 100 : pct));
-		}
-
-		if (gp)
-			_ui_gp_ring (gp, cx, cy, rad, sw, pct, _ui_argb (255, clr_track), _ui_argb (255, ring_clr));
-
-		_r_str_printf (buf, RTL_NUMBER_OF (buf), L"%lu%%", pct);
-		SetRect (&r_pct, col_x, (INT)(cy - _r_dc_getdpi (11, dpi)), col_x + ring_w, (INT)(cy + _r_dc_getdpi (11, dpi)));
-		_ui_draw_text (hdc, f_pct, clr_text, buf, &r_pct, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-		SetRect (&r_lbl, col_x, (INT)(cy + rad + _r_dc_getdpi (6, dpi)), col_x + ring_w, (INT)(cy + rad + _r_dc_getdpi (22, dpi)));
-		_ui_draw_text (hdc, f_title, clr_text, title_s, &r_lbl, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-		SetRect (&r_sub, col_x, (INT)(cy + rad + _r_dc_getdpi (22, dpi)), col_x + ring_w, (INT)(cy + rad + _r_dc_getdpi (38, dpi)));
-		_ui_draw_text (hdc, f_sub, clr_muted, sub_s, &r_sub, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-	}
-
-	// Clean Memory button
-	SetRect (&g_ui.flyout_btn_rect, pad, h - pad - btn_h, w - pad, h - pad);
-
-	if (gp)
-	{
-		_ui_gp_round_rect (
-			gp,
-			(FLOAT)g_ui.flyout_btn_rect.left,
-			(FLOAT)g_ui.flyout_btn_rect.top,
-			(FLOAT)(g_ui.flyout_btn_rect.right - g_ui.flyout_btn_rect.left),
-			(FLOAT)(g_ui.flyout_btn_rect.bottom - g_ui.flyout_btn_rect.top),
-			(FLOAT)_r_dc_getdpi (7, dpi),
-			_ui_argb (255, clr_btn),
-			0,
-			0.0f
-		);
-	}
-
-	_ui_draw_text (hdc, f_btn, RGB (0xFF, 0xFF, 0xFF), L"\u4E00\u952E\u6E05\u7406\u5185\u5B58", &g_ui.flyout_btn_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-	if (gp)
-		g_ui.gp.fn_DeleteGraphics (gp);
-
-	DeleteObject (f_title);
-	DeleteObject (f_pct);
-	DeleteObject (f_sub);
-	DeleteObject (f_btn);
-
-	BitBlt (hdc_out, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
-
-	SelectObject (hdc, old_bmp);
-	DeleteObject (hbmp);
-	DeleteDC (hdc);
-}
-
-static LRESULT CALLBACK _ui_flyout_wndproc (
-	_In_ HWND hwnd,
-	_In_ UINT msg,
-	_In_ WPARAM wparam,
-	_In_ LPARAM lparam
-)
-{
-	switch (msg)
-	{
-		case WM_ERASEBKGND:
-			return 1;
-
-		case WM_PAINT:
-		{
-			PAINTSTRUCT ps;
-			HDC hdc = BeginPaint (hwnd, &ps);
-
-			if (hdc)
-			{
-				_ui_flyout_paint (hwnd, hdc);
-				EndPaint (hwnd, &ps);
-			}
-
-			return 0;
-		}
-
-		case WM_MOUSEMOVE:
-		{
-			POINT pt = { (SHORT)LOWORD (lparam), (SHORT)HIWORD (lparam) };
-			BOOLEAN hover = PtInRect (&g_ui.flyout_btn_rect, pt) ? TRUE : FALSE;
-
-			if (hover != g_ui.flyout_btn_hover)
-			{
-				g_ui.flyout_btn_hover = hover;
-				InvalidateRect (hwnd, &g_ui.flyout_btn_rect, FALSE);
-			}
-
-			return 0;
-		}
-
-		case WM_SETCURSOR:
-		{
-			if (g_ui.flyout_btn_hover)
-			{
-				SetCursor (LoadCursorW (NULL, IDC_HAND));
-				return TRUE;
-			}
-
-			break;
-		}
-
-		case WM_LBUTTONDOWN:
-		{
-			POINT pt = { (SHORT)LOWORD (lparam), (SHORT)HIWORD (lparam) };
-
-			if (PtInRect (&g_ui.flyout_btn_rect, pt) && g_ui.hwnd_main)
-			{
-				PostMessageW (g_ui.hwnd_main, WM_COMMAND, MAKEWPARAM (IDC_CLEAN, BN_CLICKED), 0);
-				return 0;
-			}
-
-			break;
-		}
-
-		case WM_TIMER:
-		{
-			if (wparam == UI_FLYOUT_TIMER_ID)
-			{
-				POINT pt;
-				RECT rc_win, rc_tray, rc_bridge;
-
-				GetCursorPos (&pt);
-				GetWindowRect (hwnd, &rc_win);
-				InflateRect (&rc_win, 10, 10);
-
-				rc_tray = g_ui.flyout_tray_rect;
-				InflateRect (&rc_tray, 14, 20);
-
-				rc_bridge.left = UI_MIN (rc_win.left, rc_tray.left);
-				rc_bridge.right = UI_MAX (rc_win.right, rc_tray.right);
-				rc_bridge.top = UI_MIN (rc_win.bottom - 12, rc_tray.top);
-				rc_bridge.bottom = UI_MAX (rc_win.bottom, rc_tray.bottom);
-
-				if (!PtInRect (&rc_win, pt) && !PtInRect (&rc_tray, pt) && !PtInRect (&rc_bridge, pt))
-					_ui_flyout_hide ();
-
-				return 0;
-			}
-
-			break;
-		}
-	}
-
-	return DefWindowProcW (hwnd, msg, wparam, lparam);
-}
-
-VOID _ui_flyout_show (
+VOID _ui_notify_cleaned (
 	_In_ HWND hwnd_main,
-	_In_ ULONG warn_level,
-	_In_ ULONG danger_level
+	_In_ ULONG64 freed_bytes
 )
 {
-	NOTIFYICONIDENTIFIER niid = {0};
-	RECT tray_rc = {0};
-	POINT cursor_pt = {0};
-	HMONITOR hmon;
-	MONITORINFO mi = {0};
-	LONG dpi;
-	INT fw, fh, x, y;
+	WCHAR size_buf[32];
 
-	g_ui.hwnd_main = hwnd_main;
-	g_ui.warn_level = warn_level;
-	g_ui.danger_level = danger_level;
+	g_ui.clean_state = UI_CLEAN_DONE;
 
-	if (!g_ui.flyout_registered)
+	if (freed_bytes >= 1024ULL * 1024ULL)
 	{
-		WNDCLASSEXW wc = {0};
-
-		wc.cbSize = sizeof (wc);
-		wc.lpfnWndProc = &_ui_flyout_wndproc;
-		wc.hInstance = _r_sys_getimagebase ();
-		wc.hCursor = LoadCursorW (NULL, IDC_ARROW);
-		wc.lpszClassName = UI_FLYOUT_CLASS;
-
-		if (RegisterClassExW (&wc))
-			g_ui.flyout_registered = TRUE;
+		_r_format_bytesize64 (size_buf, RTL_NUMBER_OF (size_buf), freed_bytes);
+		_r_str_printf (g_ui.clean_status_text, RTL_NUMBER_OF (g_ui.clean_status_text), L"\u2713 \u5DF2\u91CA\u653E %s", size_buf);
+	}
+	else
+	{
+		_r_str_copy (g_ui.clean_status_text, RTL_NUMBER_OF (g_ui.clean_status_text), L"\u2713 \u6E05\u7406\u5B8C\u6210");
 	}
 
-	if (!g_ui.hwnd_flyout && g_ui.flyout_registered)
+	if (hwnd_main)
 	{
-		g_ui.hwnd_flyout = CreateWindowExW (
-			WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-			UI_FLYOUT_CLASS,
-			L"",
-			WS_POPUP,
-			0, 0, 100, 100,
-			hwnd_main,
-			NULL,
-			_r_sys_getimagebase (),
-			NULL
-		);
+		SetTimer (hwnd_main, UI_STATUS_TIMER_ID, 3000, NULL);
+
+		if (IsWindowVisible (hwnd_main))
+			InvalidateRect (hwnd_main, NULL, FALSE);
 	}
-
-	if (!g_ui.hwnd_flyout)
-		return;
-
-	niid.cbSize = sizeof (niid);
-	niid.hWnd = hwnd_main;
-	niid.guidItem = GUID_TrayIcon;
-
-	if (FAILED (Shell_NotifyIconGetRect (&niid, &tray_rc)) || IsRectEmpty (&tray_rc))
-	{
-		GetCursorPos (&cursor_pt);
-		SetRect (&tray_rc, cursor_pt.x - 16, cursor_pt.y - 16, cursor_pt.x + 16, cursor_pt.y + 16);
-	}
-
-	g_ui.flyout_tray_rect = tray_rc;
-
-	hmon = MonitorFromRect (&tray_rc, MONITOR_DEFAULTTONEAREST);
-	mi.cbSize = sizeof (mi);
-
-	if (!GetMonitorInfoW (hmon, &mi))
-		SystemParametersInfoW (SPI_GETWORKAREA, 0, &mi.rcWork, 0);
-
-	dpi = _r_dc_getdpivalue (NULL, &tray_rc);
-	fw = _r_dc_getdpi (296, dpi);
-	fh = _r_dc_getdpi (202, dpi);
-
-	x = (tray_rc.left + tray_rc.right - fw) / 2;
-	y = tray_rc.top - fh - _r_dc_getdpi (8, dpi);
-
-	if (y < mi.rcWork.top + 4)
-		y = tray_rc.bottom + _r_dc_getdpi (8, dpi);
-
-	if (x + fw > mi.rcWork.right - _r_dc_getdpi (8, dpi))
-		x = mi.rcWork.right - fw - _r_dc_getdpi (8, dpi);
-
-	if (x < mi.rcWork.left + _r_dc_getdpi (8, dpi))
-		x = mi.rcWork.left + _r_dc_getdpi (8, dpi);
-
-	if (y + fh > mi.rcWork.bottom - _r_dc_getdpi (8, dpi))
-		y = mi.rcWork.bottom - fh - _r_dc_getdpi (8, dpi);
-
-	_ui_apply_dwm_style (g_ui.hwnd_flyout, _r_theme_isenabled ());
-
-	SetWindowPos (g_ui.hwnd_flyout, HWND_TOPMOST, x, y, fw, fh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-	g_ui.flyout_visible = TRUE;
-	g_ui.flyout_btn_hover = FALSE;
-
-	InvalidateRect (g_ui.hwnd_flyout, NULL, FALSE);
-	SetTimer (g_ui.hwnd_flyout, UI_FLYOUT_TIMER_ID, 250, NULL);
 }
 
-VOID _ui_flyout_hide (
-	VOID
+VOID _ui_on_timer (
+	_In_ HWND hwnd_main,
+	_In_ UINT_PTR timer_id
 )
 {
-	if (!g_ui.hwnd_flyout)
-		return;
+	if (timer_id == UI_STATUS_TIMER_ID)
+	{
+		KillTimer (hwnd_main, UI_STATUS_TIMER_ID);
+		g_ui.clean_state = UI_CLEAN_IDLE;
+		g_ui.clean_status_text[0] = UNICODE_NULL;
 
-	KillTimer (g_ui.hwnd_flyout, UI_FLYOUT_TIMER_ID);
-	ShowWindow (g_ui.hwnd_flyout, SW_HIDE);
-	g_ui.flyout_visible = FALSE;
-	g_ui.flyout_btn_hover = FALSE;
-}
-
-VOID _ui_flyout_redraw (
-	VOID
-)
-{
-	if (g_ui.hwnd_flyout && g_ui.flyout_visible && IsWindowVisible (g_ui.hwnd_flyout))
-		InvalidateRect (g_ui.hwnd_flyout, NULL, FALSE);
+		if (IsWindowVisible (hwnd_main))
+			InvalidateRect (hwnd_main, &g_ui.clean_btn_rect, FALSE);
+	}
 }
 
 // ---------------------------------------------------------------------------
-// Main Window Modern UI (3 Circular Ring Cards + Cleanup Regions + Button)
+// Main Window Modern UI (3 Circular Ring Cards + Cleanup Regions + Status Button)
 // ---------------------------------------------------------------------------
 
 VOID _ui_main_layout (
@@ -957,6 +596,7 @@ VOID _ui_main_paint (
 	HFONT f_card_title, f_pct, f_sub, f_sec, f_hint, f_cb, f_btn;
 	INT w, h, pad, gap, card_w, card_h, reg_top, reg_h, btn_h, i;
 	ULONG mask;
+	LPCWSTR btn_label;
 	WCHAR buf[64], s_used[32], s_free[32], s_total[32];
 
 	GetClientRect (hwnd_main, &rc);
@@ -982,9 +622,24 @@ VOID _ui_main_paint (
 	clr_accent = is_dark ? RGB (0x3B, 0x82, 0xF6) : RGB (0x11, 0x18, 0x27);
 	clr_cb_bg  = is_dark ? RGB (0x18, 0x1B, 0x22) : RGB (0xFF, 0xFF, 0xFF);
 	clr_hover  = is_dark ? RGB (0x29, 0x2E, 0x3B) : RGB (0xF1, 0xF5, 0xF9);
-	clr_btn    = is_dark
-		? (g_ui.hover_clean_btn ? RGB (0x1D, 0x4E, 0xD8) : RGB (0x25, 0x63, 0xEB))
-		: (g_ui.hover_clean_btn ? RGB (0x1F, 0x29, 0x37) : RGB (0x11, 0x18, 0x27));
+
+	if (g_ui.clean_state == UI_CLEAN_DONE)
+	{
+		clr_btn = RGB (0x05, 0x96, 0x69); // Emerald green feedback
+		btn_label = g_ui.clean_status_text;
+	}
+	else if (g_ui.clean_state == UI_CLEAN_BUSY)
+	{
+		clr_btn = is_dark ? RGB (0x1E, 0x40, 0xAF) : RGB (0x37, 0x41, 0x51);
+		btn_label = L"\u6B63\u5728\u6E05\u7406...";
+	}
+	else
+	{
+		clr_btn = is_dark
+			? (g_ui.hover_clean_btn ? RGB (0x1D, 0x4E, 0xD8) : RGB (0x25, 0x63, 0xEB))
+			: (g_ui.hover_clean_btn ? RGB (0x1F, 0x29, 0x37) : RGB (0x11, 0x18, 0x27));
+		btn_label = L"\u4E00\u952E\u6E05\u7406\u5185\u5B58";
+	}
 
 	hdc = CreateCompatibleDC (hdc_out);
 	hbmp = CreateCompatibleBitmap (hdc_out, w, h);
@@ -1007,7 +662,7 @@ VOID _ui_main_paint (
 	gap = _r_dc_getdpi (10, dpi);
 	btn_h = _r_dc_getdpi (36, dpi);
 	card_w = (w - pad * 2 - gap * 2) / 3;
-	card_h = _r_dc_getdpi (158, dpi);
+	card_h = _r_dc_getdpi (148, dpi);
 
 	// 1. Top Row: 3 Circular Progress Ring Cards
 	for (i = 0; i < 3; i++)
@@ -1064,13 +719,13 @@ VOID _ui_main_paint (
 			_r_str_printf (sub_s, RTL_NUMBER_OF (sub_s), L"\u8D1F\u8F7D %lu%% \u00B7 \u7A7A\u95F2 %lu%%", pct, idle_pct);
 		}
 
-		SetRect (&r_title, cx_left + _r_dc_getdpi (6, dpi), cy_top + _r_dc_getdpi (10, dpi), cx_left + card_w - _r_dc_getdpi (6, dpi), cy_top + _r_dc_getdpi (30, dpi));
+		SetRect (&r_title, cx_left + _r_dc_getdpi (6, dpi), cy_top + _r_dc_getdpi (9, dpi), cx_left + card_w - _r_dc_getdpi (6, dpi), cy_top + _r_dc_getdpi (28, dpi));
 		_ui_draw_text (hdc, f_card_title, clr_text, title_s, &r_title, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
 		r_cx = (FLOAT)(cx_left + card_w / 2);
-		r_cy = (FLOAT)(cy_top + _r_dc_getdpi (82, dpi));
-		rad  = (FLOAT)_r_dc_getdpi (38, dpi);
-		sw   = (FLOAT)_r_dc_getdpi (7, dpi);
+		r_cy = (FLOAT)(cy_top + _r_dc_getdpi (76, dpi));
+		rad  = (FLOAT)_r_dc_getdpi (35, dpi);
+		sw   = (FLOAT)_r_dc_getdpi (6, dpi);
 
 		if (gp)
 			_ui_gp_ring (gp, r_cx, r_cy, rad, sw, pct, _ui_argb (255, clr_track), _ui_argb (255, ring_clr));
@@ -1079,11 +734,11 @@ VOID _ui_main_paint (
 		SetRect (&r_pct, cx_left, (INT)(r_cy - _r_dc_getdpi (14, dpi)), cx_left + card_w, (INT)(r_cy + _r_dc_getdpi (14, dpi)));
 		_ui_draw_text (hdc, f_pct, clr_text, buf, &r_pct, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-		SetRect (&r_sub, cx_left + _r_dc_getdpi (4, dpi), cy_top + card_h - _r_dc_getdpi (26, dpi), cx_left + card_w - _r_dc_getdpi (4, dpi), cy_top + card_h - _r_dc_getdpi (8, dpi));
+		SetRect (&r_sub, cx_left + _r_dc_getdpi (4, dpi), cy_top + card_h - _r_dc_getdpi (25, dpi), cx_left + card_w - _r_dc_getdpi (4, dpi), cy_top + card_h - _r_dc_getdpi (7, dpi));
 		_ui_draw_text (hdc, f_sub, clr_muted, sub_s, &r_sub, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 	}
 
-	// 2. Middle Card: Cleanup Regions (2x4 grid)
+	// 2. Middle Card: Cleanup Regions (4 rows, fits cleanly inside card with generous margin)
 	reg_top = pad + card_h + gap;
 	reg_h = h - reg_top - btn_h - gap - pad;
 
@@ -1104,17 +759,15 @@ VOID _ui_main_paint (
 
 	{
 		INT in_pad = _r_dc_getdpi (12, dpi);
-		INT hdr_h = _r_dc_getdpi (22, dpi);
-		INT hint_y = reg_top + in_pad + hdr_h + _r_dc_getdpi (2, dpi);
+		INT hdr_h = _r_dc_getdpi (20, dpi);
+		INT hint_y = reg_top + in_pad + hdr_h + _r_dc_getdpi (4, dpi);
 		INT hint_h = _r_dc_getdpi (24, dpi);
 		INT grid_y = hint_y + hint_h + _r_dc_getdpi (8, dpi);
+		INT grid_avail_h = (reg_top + reg_h - _r_dc_getdpi (10, dpi)) - grid_y;
 		INT grid_w = w - (pad + in_pad) * 2;
 		INT col_w = grid_w / 2;
-		INT row_h = (reg_top + reg_h - in_pad - grid_y) / 4;
+		INT row_h = UI_MAX (_r_dc_getdpi (20, dpi), grid_avail_h / 4);
 		RECT r_sec, r_hint;
-
-		if (row_h < _r_dc_getdpi (22, dpi))
-			row_h = _r_dc_getdpi (22, dpi);
 
 		SetRect (&r_sec, pad + in_pad, reg_top + in_pad - _r_dc_getdpi (2, dpi), w - pad - in_pad, reg_top + in_pad + hdr_h);
 		_ui_draw_text (hdc, f_sec, clr_text, L"\u6E05\u7406\u533A\u57DF", &r_sec, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -1221,7 +874,7 @@ VOID _ui_main_paint (
 		}
 	}
 
-	// 3. Bottom Full-Width Clean Button
+	// 3. Bottom Full-Width Clean Button (with live cleaning / freed feedback)
 	SetRect (&g_ui.clean_btn_rect, pad, h - pad - btn_h, w - pad, h - pad);
 
 	if (gp)
@@ -1239,7 +892,7 @@ VOID _ui_main_paint (
 		);
 	}
 
-	_ui_draw_text (hdc, f_btn, RGB (0xFF, 0xFF, 0xFF), L"\u4E00\u952E\u6E05\u7406\u5185\u5B58", &g_ui.clean_btn_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	_ui_draw_text (hdc, f_btn, RGB (0xFF, 0xFF, 0xFF), btn_label, &g_ui.clean_btn_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
 	if (gp)
 		g_ui.gp.fn_DeleteGraphics (gp);
@@ -1332,6 +985,11 @@ BOOLEAN _ui_main_lbuttondown (
 
 	if (PtInRect (&g_ui.clean_btn_rect, pt))
 	{
+		KillTimer (hwnd_main, UI_STATUS_TIMER_ID);
+		g_ui.clean_state = UI_CLEAN_BUSY;
+		InvalidateRect (hwnd_main, &g_ui.clean_btn_rect, FALSE);
+		UpdateWindow (hwnd_main);
+
 		PostMessageW (hwnd_main, WM_COMMAND, MAKEWPARAM (IDC_CLEAN, BN_CLICKED), 0);
 		return TRUE;
 	}
@@ -1377,8 +1035,46 @@ BOOLEAN _ui_main_lbuttondown (
 }
 
 // ---------------------------------------------------------------------------
-// Dual-Line Scheme A Tray Icon (Top = RAM %, Bottom = CPU %)
+// Full-Size Squircle Dual-Line Tray Icon (Larger & Higher Contrast)
 // ---------------------------------------------------------------------------
+
+static VOID _ui_draw_squircle_bg (
+	_In_ HDC hdc,
+	_In_ COLORREF bg_clr,
+	_In_ COLORREF pen_clr,
+	_In_ COLORREF brush_clr,
+	_In_ LPCRECT rect,
+	_In_ BOOLEAN is_round
+)
+{
+	HGDIOBJ prev_brush, prev_pen;
+	COLORREF prev_clr;
+	INT w = rect->right - rect->left;
+	INT h = rect->bottom - rect->top;
+	INT r = UI_MAX (4, w / 4);
+
+	prev_brush = SelectObject (hdc, GetStockObject (DC_BRUSH));
+	prev_pen = SelectObject (hdc, GetStockObject (DC_PEN));
+	prev_clr = SetBkColor (hdc, bg_clr);
+
+	SetDCPenColor (hdc, pen_clr);
+	SetDCBrushColor (hdc, brush_clr);
+
+	_r_dc_fillrect (hdc, rect, bg_clr);
+
+	if (is_round)
+	{
+		RoundRect (hdc, rect->left, rect->top, rect->right, rect->bottom, r, r);
+	}
+	else
+	{
+		Rectangle (hdc, rect->left, rect->top, rect->right, rect->bottom);
+	}
+
+	SelectObject (hdc, prev_brush);
+	SelectObject (hdc, prev_pen);
+	SetBkColor (hdc, prev_clr);
+}
 
 HICON _ui_iconcreate_dual (
 	_In_ ULONG ram_percent,
@@ -1426,7 +1122,13 @@ HICON _ui_iconcreate_dual (
 		}
 	}
 
-	cpu_text_clr = _ui_cpu_color (cpu_percent);
+	// High-contrast bright cyan/yellow/red for bottom CPU line so it pops on dark/green bg
+	if (cpu_percent >= 85)
+		cpu_text_clr = RGB (0xFF, 0xD1, 0xD1);
+	else if (cpu_percent >= 65)
+		cpu_text_clr = RGB (0xFD, 0xE6, 0x8A);
+	else
+		cpu_text_clr = RGB (0xBA, 0xE6, 0xFD);
 
 	if (ram_percent > 99)
 		ram_percent = 99;
@@ -1441,26 +1143,27 @@ HICON _ui_iconcreate_dual (
 	h = config.icon_size.bottom;
 	half_h = h / 2;
 
-	SetRect (&rc_top, 0, 0, w, half_h);
-	SetRect (&rc_bot, 0, half_h, w, h);
-	SetRect (&rc_sep, UI_MAX (2, w / 6), half_h, w - UI_MAX (2, w / 6), half_h + 1);
+	// Full-bleed rects with slight overlap into padding for maximum legibility
+	SetRect (&rc_top, 0, -1, w, half_h + 1);
+	SetRect (&rc_bot, 0, half_h - 1, w, h + 1);
+	SetRect (&rc_sep, UI_MAX (2, w / 8), half_h, w - UI_MAX (2, w / 8), half_h + 1);
 
 	lf.lfWeight = FW_BOLD;
 	lf.lfCharSet = DEFAULT_CHARSET;
 	lf.lfQuality = _r_config_getboolean (L"TrayUseAntialiasing", TRUE) ? CLEARTYPE_QUALITY : NONANTIALIASED_QUALITY;
 	_r_str_copy (lf.lfFaceName, LF_FACESIZE, L"Segoe UI");
 
-	lf.lfHeight = -UI_MAX (8, (INT)((FLOAT)h * 0.46f));
+	lf.lfHeight = -UI_MAX (9, (INT)((FLOAT)h * 0.56f));
 	hfont_top = CreateFontIndirectW (&lf);
 
-	lf.lfHeight = -UI_MAX (8, (INT)((FLOAT)h * 0.44f));
+	lf.lfHeight = -UI_MAX (9, (INT)((FLOAT)h * 0.52f));
 	hfont_bot = CreateFontIndirectW (&lf);
 
 	// Color DC
 	prev_bmp = SelectObject (config.hdc, config.hbitmap);
 	prev_mode = SetBkMode (config.hdc, TRANSPARENT);
 
-	_app_drawbackground (
+	_ui_draw_squircle_bg (
 		config.hdc,
 		bg_color,
 		is_border ? ram_text_clr : bg_color,
@@ -1470,7 +1173,7 @@ HICON _ui_iconcreate_dual (
 	);
 
 	if (!is_transparent)
-		_r_dc_fillrect (config.hdc, &rc_sep, RGB (0x64, 0x74, 0x8B));
+		_r_dc_fillrect (config.hdc, &rc_sep, RGB (0x94, 0xA3, 0xB8));
 
 	prev_font = SelectObject (config.hdc, hfont_top);
 	SetTextColor (config.hdc, ram_text_clr);
@@ -1488,7 +1191,7 @@ HICON _ui_iconcreate_dual (
 	prev_bmp = SelectObject (config.hdc_mask, config.hbitmap_mask);
 	prev_mode = SetBkMode (config.hdc_mask, TRANSPARENT);
 
-	_app_drawbackground (
+	_ui_draw_squircle_bg (
 		config.hdc_mask,
 		TRAY_COLOR_WHITE,
 		is_border ? TRAY_COLOR_BLACK : TRAY_COLOR_WHITE,
@@ -1537,16 +1240,12 @@ VOID _ui_init (
 	g_ui.hwnd_main = hwnd_main;
 	g_ui.hover_region = -1;
 	g_ui.hover_clean_btn = FALSE;
+	g_ui.clean_state = UI_CLEAN_IDLE;
+	g_ui.clean_status_text[0] = UNICODE_NULL;
 	g_ui.warn_level = DEFAULT_WARNING_LEVEL;
 	g_ui.danger_level = DEFAULT_DANGER_LEVEL;
 
 	_ui_gp_init ();
-
-	g_ui.hdwm = LoadLibraryW (L"dwmapi.dll");
-
-	if (g_ui.hdwm)
-		g_ui.fn_DwmSetWindowAttribute = (PFN_DwmSetWindowAttribute)GetProcAddress (g_ui.hdwm, "DwmSetWindowAttribute");
-
 	_ui_update_cpu ();
 	_ui_main_layout (hwnd_main);
 }
@@ -1555,14 +1254,6 @@ VOID _ui_uninit (
 	VOID
 )
 {
-	_ui_flyout_hide ();
-
-	if (g_ui.hwnd_flyout)
-	{
-		DestroyWindow (g_ui.hwnd_flyout);
-		g_ui.hwnd_flyout = NULL;
-	}
-
 	if (g_ui.gp.ready && g_ui.gp.fn_Shutdown)
 	{
 		g_ui.gp.fn_Shutdown (g_ui.gp.token);
@@ -1573,12 +1264,6 @@ VOID _ui_uninit (
 	{
 		FreeLibrary (g_ui.gp.hmod);
 		g_ui.gp.hmod = NULL;
-	}
-
-	if (g_ui.hdwm)
-	{
-		FreeLibrary (g_ui.hdwm);
-		g_ui.hdwm = NULL;
 	}
 }
 
@@ -1593,6 +1278,4 @@ VOID _ui_update_metrics (
 
 	if (hwnd_main && IsWindowVisible (hwnd_main))
 		InvalidateRect (hwnd_main, NULL, FALSE);
-
-	_ui_flyout_redraw ();
 }

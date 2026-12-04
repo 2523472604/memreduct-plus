@@ -280,7 +280,12 @@ VOID _app_memoryclean (
 		StrTrimW (buffer1, L"\r\n");
 
 		if (!_r_show_confirmmessage (hwnd, _r_locale_getstring (IDS_QUESTION), buffer1, L"IsShowReductConfirmation", FALSE))
+		{
+			if (hwnd)
+				_ui_on_timer (hwnd, UI_STATUS_TIMER_ID);
+
 			return;
+		}
 	}
 
 	// difference (before)
@@ -384,6 +389,12 @@ VOID _app_memoryclean (
 	_r_format_bytesize64 (buffer1, RTL_NUMBER_OF (buffer1), reduct_after);
 
 	_r_str_printf (buffer2, RTL_NUMBER_OF (buffer2), _r_locale_getstring (IDS_STATUS_CLEANED), buffer1);
+
+	if (hwnd)
+	{
+		_ui_notify_cleaned (hwnd, reduct_after);
+		_app_iconredraw (hwnd);
+	}
 
 	if (src == SOURCE_CMDLINE)
 	{
@@ -628,11 +639,18 @@ VOID CALLBACK _app_timercallback (
 		hicon = _ui_iconcreate_dual (config.ms_prev, cpu_percent, _app_getwarningvalue (), _app_getdangervalue ());
 	}
 
-	_r_tray_setinfo (
+	_r_tray_setinfoformat (
 		hwnd,
 		&GUID_TrayIcon,
 		hicon,
-		L""
+		L"%s: %" TEXT (PR_DOUBLE) L"%%\r\n%s: %" TEXT (PR_DOUBLE) L"%%\r\n%s: %" TEXT (PR_DOUBLE) L"%%\r\nCPU: %lu%%",
+		_r_locale_getstring (IDS_GROUP_1),
+		mem_info.physical_memory.percent_f,
+		_r_locale_getstring (IDS_GROUP_2),
+		mem_info.page_file.percent_f,
+		_r_locale_getstring (IDS_GROUP_3),
+		mem_info.system_cache.percent_f,
+		cpu_percent
 	);
 
 	_ui_update_metrics (hwnd, &mem_info, cpu_percent);
@@ -1843,7 +1861,7 @@ INT_PTR CALLBACK DlgProc (
 
 			_app_iconinit (dpi_value);
 
-			_r_tray_create (hwnd, &GUID_TrayIcon, RM_TRAYICON, _ui_iconcreate_dual (0, _ui_get_cpu (), _app_getwarningvalue (), _app_getdangervalue ()), L"", FALSE);
+			_r_tray_create (hwnd, &GUID_TrayIcon, RM_TRAYICON, _ui_iconcreate_dual (0, _ui_get_cpu (), _app_getwarningvalue (), _app_getdangervalue ()), _r_app_getname (), FALSE);
 
 			_app_iconredraw (hwnd);
 
@@ -1866,7 +1884,7 @@ INT_PTR CALLBACK DlgProc (
 
 			_app_iconinit (dpi_value);
 
-			_r_tray_create (hwnd, &GUID_TrayIcon, RM_TRAYICON, _ui_iconcreate_dual (0, _ui_get_cpu (), _app_getwarningvalue (), _app_getdangervalue ()), L"", FALSE);
+			_r_tray_create (hwnd, &GUID_TrayIcon, RM_TRAYICON, _ui_iconcreate_dual (0, _ui_get_cpu (), _app_getwarningvalue (), _app_getdangervalue ()), _r_app_getname (), FALSE);
 
 			_app_iconredraw (hwnd);
 
@@ -2000,6 +2018,12 @@ INT_PTR CALLBACK DlgProc (
 			break;
 		}
 
+		case WM_TIMER:
+		{
+			_ui_on_timer (hwnd, wparam);
+			break;
+		}
+
 		case WM_HOTKEY:
 		{
 			if (wparam == UID)
@@ -2111,17 +2135,8 @@ INT_PTR CALLBACK DlgProc (
 		{
 			switch (LOWORD (lparam))
 			{
-				case NIN_POPUPOPEN:
-				case WM_MOUSEMOVE:
-				{
-					_ui_flyout_show (hwnd, _app_getwarningvalue (), _app_getdangervalue ());
-					break;
-				}
-
 				case NIN_KEYSELECT:
 				{
-					_ui_flyout_hide ();
-
 					if (GetForegroundWindow () != hwnd)
 						_r_wnd_toggle (hwnd, TRUE);
 
@@ -2134,8 +2149,6 @@ INT_PTR CALLBACK DlgProc (
 				{
 					LONG action;
 					BOOLEAN is_singleclick;
-
-					_ui_flyout_hide ();
 
 					is_singleclick = _r_config_getboolean (L"IsTrayIconSingleClick", TRUE);
 
@@ -2198,8 +2211,6 @@ INT_PTR CALLBACK DlgProc (
 					HMENU hsubmenu_interval;
 					ULONG mask;
 					BOOLEAN is_enabled;
-
-					_ui_flyout_hide ();
 
 					SetForegroundWindow (hwnd); // don't touch
 
@@ -2420,7 +2431,6 @@ INT_PTR CALLBACK DlgProc (
 					_r_menu_checkitem (GetMenu (hwnd), ctrl_id, 0, MF_BYCOMMAND, is_enabled);
 
 					InvalidateRect (hwnd, NULL, FALSE);
-					_ui_flyout_redraw ();
 
 					break;
 				}
@@ -2649,6 +2659,7 @@ INT_PTR CALLBACK DlgProc (
 						}
 						else
 						{
+							_ui_on_timer (hwnd, UI_STATUS_TIMER_ID);
 							_r_show_message (hwnd, MB_OK | MB_ICONSTOP, NULL, _r_locale_getstring (IDS_STATUS_NOPRIVILEGES));
 						}
 					}

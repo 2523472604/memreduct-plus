@@ -79,6 +79,10 @@ VOID _app_drawbackground (
 	_In_ BOOLEAN is_round
 );
 
+VOID _app_iconredraw (
+	_In_opt_ HWND hwnd
+);
+
 typedef enum _CLEANUP_SOURCE_ENUM
 {
 	SOURCE_AUTO,
