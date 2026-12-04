@@ -1,0 +1,92 @@
+# Mem Reduct+ 二次开发交接文档（Handoff Guide）
+
+> 本文档用于将 `D:\Project\memreduct` 的二次开发工作无缝交接给其他 AI 或开发者。请先完整阅读本文件再动手修改代码。
+
+---
+
+## 1. 项目概览与仓库信息
+
+- **本地代码路径**：`D:\Project\memreduct`
+- **本地依赖路径**：`D:\Project\routine`（`henrypp/routine` 兄弟目录，仅用于本地语法检查与参考，编译由 GitHub Actions 自动拉取）
+- **Git 远程配置**：
+  - `origin`：`https://github.com/2523472604/memreduct-plus.git`（用户个人仓库，推送目标）
+  - `upstream`：`https://github.com/henrypp/memreduct.git`（上游原作者仓库，**切勿向其推送**）
+- **当前分支**：`main`
+- **基准版本**：基于上游稳定发布标签 **`v.3.5.1`**（commit `2f5c55d`）
+- **最新提交**：
+  - `885761e`：`feat: add CPU monitor, 3-ring modern UI, tray hover flyout & GitHub Actions build`
+  - `f33f527`：`fix: enlarge main window height, add clean status feedback, bigger squircle tray icon, restore lightweight native tooltip`
+
+### ⚠️ 重要版本说明（为什么基于 `v.3.5.1` 而不是上游 `master`）
+上游 `henrypp/memreduct` 的 `master`（未发布的 `v3.5.3`）依赖作者**未公开推送的私有新版 `routine` 库**（例如 3 参数的 `_r_config_getulong`、`_r_fs_getvolumemountpoints` 等）。公开仓库 `https://github.com/henrypp/routine` 停留在 `f768aeaaf69b63819fe0500ed64f456b60ba02f7`（2025 年初 API）。
+- **结论**：必须保持基于 `v.3.5.1` 且在 `.github/workflows/build.yml` 中锁定 `henrypp/routine` 为 `f768aeaaf69b63819fe0500ed64f456b60ba02f7`，否则 GitHub Actions 会因 API 不匹配报错。
+
+---
+
+## 2. 用户核心需求与红线约束
+
+1. **只改样式 + 增加 CPU 监控，绝不动核心清理逻辑**：
+   - 原版 `_app_memoryclean`、`SettingsProc`、热键、自动清理、UAC 提权、右键托盘菜单、语言包机制**保持原样**。
+2. **极致低内存占用**：
+   - 保持纯 Win32 C 实现，**不要引入 WebView / Electron / 复杂常驻悬浮弹窗**。
+   - 托盘悬停已按用户要求精简为 **0 额外内存** 的 Windows 原生 4 行文字提示（物理内存 / 虚拟内存 / 系统工作集 / CPU）。
+3. **操作目录优先放在 D 盘**：工作目录保持在 `D:\Project\memreduct`。
+4. **编译方式**：本机无 Visual Studio / MSVC，统一走 **GitHub Actions（`windows-latest` + MSBuild）** 云端编译 `x64 Release` 便携版。
+
+---
+
+## 3. 代码结构与改动清单
+
+| 文件 | 改动类型 | 职责说明 |
+| :--- | :---: | :--- |
+| `src/ui_modern.h` | 新增 | 现代 UI、CPU 采样、清理状态回调、双行托盘图标接口声明 |
+| `src/ui_modern.c` | 新增 | 核心 UI 渲染模块（~670 行纯 C）：<br>1. **CPU 采样**：`GetSystemTimes()` 差值计算 `0~100%`<br>2. **动态 GDI+ Flat API**：运行时加载 `gdiplus.dll`，绘制抗锯齿圆环进度条、圆角卡片、自定义复选框<br>3. **主窗口双缓冲重绘**：顶部三圆环卡片（物理内存 / 虚拟内存 / CPU，支持深浅主题随 `_r_theme_isenabled()` 切换）+ 中部 7 项中文清理区域（与 `ReductMask2` 双向同步，`备用列表*` 与 `备用列表(无优先级)` 互斥）+ 底部全宽清理按钮（支持 `正在清理...` → `✓ 已释放 X.XX GB` 3 秒绿色反馈）<br>4. **饱满圆角方框双行托盘图标**：上行物理内存 %（带原版警告/危险变色）+ 下行高对比度亮冰青色 CPU % |
+| `src/main.h` | 最小修改 | 在 `STATIC_DATA` 中新增 `ULONG cpu_prev;`；导出 `extern STATIC_DATA config;`、`_app_drawbackground`、`_app_iconredraw` |
+| `src/main.c` | 最小钩子 | 仅接入生命周期、绘图、鼠标交互与状态回调：<br>- `_app_memoryclean`：清理后调用 `_ui_notify_cleaned` + `_app_iconredraw`；取消确认或无权限时复位按钮状态<br>- `_app_timercallback`：更新 CPU、绘制双行托盘图标、设置 4 行原生 Tooltip、刷新 UI<br>- `DlgProc`：挂载 `WM_INITDIALOG` / `WM_DESTROY` / `WM_ERASEBKGND` / `WM_PAINT` / `WM_MOUSEMOVE` / `WM_MOUSELEAVE` / `WM_SETCURSOR` / `WM_LBUTTONDOWN` / `WM_TIMER` / `WM_DPICHANGED` / `IDM_USEDARKTHEME` |
+| `src/resource.rc` | 最小修改 | `IDD_MAIN` 对话框尺寸调整为 `340, 282`（旧 `IDC_LISTVIEW` 与 `IDC_CLEAN` 保留在模板中并隐藏，确保兼容） |
+| `memreduct.vcxproj` / `.filters` | 最小修改 | 注册 `src\ui_modern.c` 与 `src\ui_modern.h` |
+| `.github/workflows/build.yml` | 新增 | 自动拉取 `memreduct` 与锁定版 `routine`，自动探测 `PlatformToolset`（v143/v145），编译 `Release|x64`，打包上传 `memreduct-plus-x64`（含 `memreduct.exe` 和 `memreduct-plus-x64.zip`） |
+
+---
+
+## 4. 编译规范与踩坑避雷（必读！）
+
+`memreduct.vcxproj` 开启了严格编译选项：**纯 C (`stdclatest`) + `/Gz` (`__stdcall`) + `/W3` + `/WX`（警告视为错误）+ `/sdl`**。修改代码时务必遵守：
+
+1. **禁止直接写 UTF-8 中文裸字面量**：
+   - MSVC 未开启 `/utf-8` 时在英文 `windows-latest` Runner 上按 CP1252 解析中文会乱码或触发 `/WX` 编译失败。
+   - **规范**：`src/ui_modern.c` 中的中文字符串**统一使用纯 ASCII 的 `\uXXXX` 宽字符转义**（例如 `L"\u7269\u7406\u5185\u5B58"`）。
+2. **禁止使用 C++ 头文件（如 `<gdiplus.h>`）**：
+   - 整个工程按 C 编译；GDI+ 必须通过 `ui_modern.c` 中的 Flat API 函数指针调用，且每个函数指针显式带 `WINAPI`。
+   - 结构体成员统一用 `fn_*` 前缀（避免与 `<windowsx.h>` 中的 `DeletePen` / `DeleteBrush` 宏冲突）。
+3. **Config API 为 2 参数版本**：
+   - 使用 `_r_config_getulong(key, def)`、`_r_config_getboolean(key, def)`、`_r_config_setulong(key, val)`（不要传第 3 个 `NULL` 参数）。
+4. **不要使用未声明的 `min`/`max` 或 `MAXULONG`**：
+   - 使用 `ui_modern.c` 里的 `UI_MIN` / `UI_MAX` 和标准常量 `0xFFFFFFFFUL`。
+
+---
+
+## 5. 本地快速语法校验 & 推送发布流程
+
+### 每次改完代码、推送前，务必先用本机 Clang 做一次语法和类型检查：
+```powershell
+& "D:\Windhawk\Compiler\bin\clang++.exe" -x c -std=c23 -target x86_64-w64-mingw32 `
+  -I"D:\Project\routine\src" -I"D:\Project\memreduct\src" `
+  -D_UNICODE -DUNICODE -DWIN32_LEAN_AND_MEAN -DAPP_HAVE_AUTORUN -DAPP_HAVE_SKIPUAC -DAPP_HAVE_TRAY -DAPP_HAVE_UPDATES -DNDEBUG `
+  -DEXTERN_C_START= -DEXTERN_C_END= -DDECLSPEC_ALLOCATOR= -DDECLSPEC_NOALIAS= -D_In_= -D_Out_= -D_In_opt_= -D_Out_opt_= -D_Inout_= -D_Inout_opt_= `
+  -Wall -Wextra -Wno-pragma-pack -Wno-unknown-pragmas -Wno-unused-parameter -ferror-limit=100 -fsyntax-only `
+  "D:\Project\memreduct\src\ui_modern.c" "D:\Project\memreduct\src\main.c" 2>&1 | Select-String -Pattern "(ui_modern|main\.c|main\.h):.*(error|warning):"
+```
+*(正常结果应无 `ui_modern` 报错/警告，仅剩上游 `main.c` 末尾一行无关紧要的 `CmdlineInstall` switch 提示。)*
+
+### 推送并触发 GitHub Actions 编译：
+```powershell
+cd D:\Project\memreduct
+git push origin main
+```
+推送后前往 `https://github.com/2523472604/memreduct-plus/actions` 等待 **`Build Mem Reduct+ (x64)`** 完成，下载 Artifact **`memreduct-plus-x64`** 到 `D:\Project\memreduct\dist` 即可测试。
+
+---
+
+## 6. 当前待办状态
+- `f33f527` 已在本地提交（包含：修复主窗口高度、增加按钮清理状态反馈、加大圆角方框双行托盘图标、移除复杂悬停浮窗改回零内存原生提示），**尚未 `git push origin main`**，交接后可直接先推这一版测试效果，再按用户新反馈继续微调。
