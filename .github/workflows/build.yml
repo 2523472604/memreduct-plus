@@ -50,6 +50,32 @@ jobs:
             /m `
             /v:minimal
 
+      - name: Verify produced binary
+        shell: pwsh
+        run: |
+          $exe = "memreduct\bin\64\memreduct.exe"
+          if (-not (Test-Path $exe)) { throw "memreduct.exe was not produced" }
+
+          $info = Get-Item $exe
+          Write-Host "binary: $($info.Length) bytes"
+          if ($info.Length -lt 300000 -or $info.Length -gt 2000000) {
+            throw "unexpected binary size: $($info.Length) bytes"
+          }
+
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "not a PE file" }
+
+          # the owner drawn UI and the dynamic GDI+/DWM loading have to be compiled
+          # in; these strings only exist as UTF-16 literals, so decode as Unicode
+          $wide = [System.Text.Encoding]::Unicode.GetString($bytes)
+          foreach ($marker in @("dwmapi.dll", "gdiplus.dll", "%lu/%lu", "TrayColorBg")) {
+            if (-not $wide.Contains($marker)) { throw "marker missing from binary: $marker" }
+          }
+
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash
+          Write-Host "sha256: $hash"
+          "### Build verification`n`n- size: $($info.Length) bytes`n- sha256: ``$hash``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
       - name: Package portable release
         shell: pwsh
         run: |
@@ -61,6 +87,8 @@ jobs:
           if (Test-Path "memreduct\LICENSE") { Copy-Item "memreduct\LICENSE" "$outDir\" }
           if (Test-Path "memreduct\README.md") { Copy-Item "memreduct\README.md" "$outDir\" }
           Compress-Archive -Path "$outDir\*" -DestinationPath "dist\memreduct-plus-x64.zip" -Force
+          $hash = (Get-FileHash "dist\memreduct-plus-x64.zip" -Algorithm SHA256).Hash
+          "$hash  memreduct-plus-x64.zip" | Out-File -FilePath "dist\SHA256SUMS.txt" -Encoding ascii
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,5 +96,7 @@ jobs:
           name: memreduct-plus-x64
           path: |
             dist/memreduct-plus-x64.zip
+            dist/SHA256SUMS.txt
             memreduct/bin/64/memreduct.exe
           if-no-files-found: error
+

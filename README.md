@@ -30,6 +30,8 @@
 | 清理反馈 | 无（点下去就卡住到结束） | 按钮底部细进度线 + 阶段计数 `n/N`，每阶段 120ms 缓动，完成后 160ms 蓝→绿渐变并显示释放量 |
 | 托盘图标 | 单行内存百分比 | 双行：上行内存 %，下行 CPU %；仍保留原版的警告/危险变色 |
 | 托盘提示 | 单行 | 4 行原生提示：物理内存 / 虚拟内存 / 系统缓存 / CPU |
+| 键盘操作 | 仅鼠标 | `Space` / `Enter` 直接触发清理，聚焦时主按钮有焦点环 |
+| 设置入口 | 菜单栏 / 托盘右键 | 主界面右下角的齿轮按钮，一键打开设置 |
 | 资源占用 | 极小 | 同样极小：**无新增运行时依赖**，GDI+ 由 `gdiplus.dll` 运行时动态加载，窗口收起进托盘时立即释放双缓冲与 GDI+ 句柄 |
 | 体积 | ~300 KB | ~400 KB，单文件，无安装包 |
 
@@ -37,7 +39,9 @@
 
 ## 下载与使用
 
-从 [Releases](https://github.com/2523472604/memreduct-plus/releases) 或 [Actions](https://github.com/2523472604/memreduct-plus/actions/workflows/build.yml) 的 artifact 取得 `memreduct-plus-x64.zip`，解压即用（绿色便携版）。
+**方式一（推荐）**：到 [Releases](https://github.com/2523472604/memreduct-plus/releases) 下载最新版本的 `memreduct-plus-x64.zip`，解压即用。同页附 `SHA256SUMS.txt`，可用 `certutil -hashfile memreduct-plus-x64.zip SHA256` 校验。
+
+**方式二**：在 [Actions](https://github.com/2523472604/memreduct-plus/actions/workflows/build.yml) 里点开任意一次成功的构建，下载页面底部的 `memreduct-plus-x64` artifact（保留 90 天）。
 
 - 需要**管理员权限**（清理 Native API 必须提权），首次启动会弹 UAC。
 - 语言包在 `i18n\` 目录，`memreduct.lng` 是界面字符串。
@@ -46,11 +50,20 @@
 
 > ⚠️ 移动或重命名 exe 之后，请重新勾选一次「开机自启」与「跳过 UAC 提示」，让注册表和计划任务指向新路径，否则会静默失效。
 
+> 本程序**没有代码签名**，首次运行时 Windows SmartScreen 可能提示"已保护你的电脑"，选择"更多信息 → 仍要运行"即可。校验哈希请以 Releases 页的 `SHA256SUMS.txt` 为准。
+
 ## 从源码构建
 
 ### GitHub Actions（推荐）
 
-推送即触发 [`.github/workflows/build.yml`](.github/workflows/build.yml)：自动检出 `henrypp/routine` 的固定提交、探测已安装的 MSVC 工具集、编译 x64 Release 并打包上传 artifact。
+推送即触发 [`.github/workflows/build.yml`](.github/workflows/build.yml)：自动检出 `henrypp/routine` 的固定提交、探测已安装的 MSVC 工具集、编译 x64 Release、**校验产物**（PE 头、体积区间、UI 关键标记串），然后打包上传 artifact 并写入 `SHA256SUMS.txt`。
+
+打一个 `v*` 标签会额外触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)，把同样的产物发成 GitHub Release：
+
+```bat
+git tag v3.5.1-plus.1
+git push origin v3.5.1-plus.1
+```
 
 ### 本地
 
@@ -86,9 +99,10 @@ msbuild memreduct.sln /p:Configuration=Release /p:Platform=x64
 
 ## 已知限制
 
-- 清理过程在 UI 线程同步执行（原版架构），期间界面不响应操作，进度线是唯一的反馈手段。
-- 目前 CI 只产出 **x64 便携版**，没有 x86/ARM64 与安装包。
+- 清理过程在 UI 线程同步执行（原版架构）：进度线与按钮动画会正常刷新，但清理期间点开设置、拖动窗口这类操作要等清理结束。
 - 清理阶段的进度是"每阶段一格"，不是字节级进度 —— Native API 不提供中间进度。
+- 目前只产出 **x64 便携版**，没有 x86/ARM64 与安装包；exe 未做代码签名。
+- 托盘图标以 100% DPI 下的 16×16、150% 下的 24×24 为设计基准，再大也不会有更多细节。
 
 ## 许可证与致谢
 
