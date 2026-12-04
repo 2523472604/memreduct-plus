@@ -27,6 +27,18 @@ VOID _ui_fix_borders (
 	VOID
 );
 
+// Start a cleaning run as if the primary button had been clicked (keyboard
+// activation). Returns FALSE when the button is already busy.
+BOOLEAN _ui_trigger_clean (
+	_In_ HWND hwnd_main
+);
+
+// Keyboard focus state of the main window, drives the focus ring
+VOID _ui_main_focus (
+	_In_ HWND hwnd_main,
+	_In_ BOOLEAN is_focused
+);
+
 // Lightweight CPU sampler (GetSystemTimes)
 ULONG _ui_update_cpu (
 	VOID

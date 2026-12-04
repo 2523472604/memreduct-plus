@@ -288,7 +288,7 @@ STRINGTABLE
 	IDS_HOTKEY_CLEAN_CHK "Clean memory:"
 
 	IDS_TRAYUSETRANSPARENCY_CHK "Use transparent background"
-	IDS_TRAYSHOWBORDER_CHK "Show border"
+	IDS_TRAYSHOWBORDER_CHK "Draw the tray icon outline"
 	IDS_TRAYROUNDCORNERS_CHK "Round corners"
 	IDS_TRAYCHANGEBG_CHK "Change background color (instead text and border)"
 	IDS_TRAYUSEANTIALIASING_CHK "Use antialiasing"

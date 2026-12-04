@@ -176,9 +176,12 @@ typedef struct _UI_STATE
 	// Main window hit-test rectangles
 	RECT region_rects[UI_REGION_COUNT];
 	RECT clean_btn_rect;
+	RECT gear_rect;
 	INT hover_region;
 	BOOLEAN hover_clean_btn;
+	BOOLEAN hover_gear;
 	BOOLEAN tracking_mouse;
+	BOOLEAN has_focus;
 } UI_STATE;
 
 static UI_STATE g_ui = {0};
@@ -940,16 +943,26 @@ VOID _ui_main_paint (
 	}
 	else
 	{
-		clr_btn = is_dark
-			? (g_ui.hover_clean_btn ? RGB (0x1D, 0x4E, 0xD8) : RGB (0x25, 0x63, 0xEB))
-			: (g_ui.hover_clean_btn ? RGB (0x1F, 0x29, 0x37) : RGB (0x11, 0x18, 0x27));
+		// idle: the fill follows the memory pressure like the tray icon does,
+		// so a nearly full machine is visible right on the button
+		COLORREF clr_base;
+		ULONG mem_pct = g_ui.mem_info.physical_memory.percent;
+
+		if (mem_pct >= danger_level)
+			clr_base = RGB (0xDC, 0x26, 0x26);
+		else if (mem_pct >= warn_level)
+			clr_base = RGB (0xEA, 0x58, 0x0C);
+		else
+			clr_base = is_dark ? RGB (0x25, 0x63, 0xEB) : RGB (0x11, 0x18, 0x27);
+
+		clr_btn = g_ui.hover_clean_btn ? _ui_blend (RGB (0xFF, 0xFF, 0xFF), clr_base, 0.12f) : clr_base;
 		btn_label = L"\u4E00\u952E\u6E05\u7406\u5185\u5B58";
 	}
 
 	hdc = _ui_backbuffer (w, h);
 
 	if (!hdc)
-		return;
+		hdc = hdc_out;	// tight memory: draw straight to the window, no double buffering
 
 	_r_dc_fillrect (hdc, &rc, clr_bg);
 
@@ -1182,8 +1195,9 @@ VOID _ui_main_paint (
 		}
 	}
 
-	// 3. Bottom Full-Width Clean Button (with live cleaning / freed feedback)
-	SetRect (&g_ui.clean_btn_rect, pad, h - pad - btn_h, w - pad, h - pad);
+	// 3. Bottom Primary Action + Square Settings Button
+	SetRect (&g_ui.gear_rect, w - pad - btn_h, h - pad - btn_h, w - pad, h - pad);
+	SetRect (&g_ui.clean_btn_rect, pad, h - pad - btn_h, w - pad - btn_h - gap, h - pad);
 
 	if (gp)
 	{
@@ -1268,10 +1282,75 @@ VOID _ui_main_paint (
 		_ui_draw_text (hdc, f_btn, RGB (0xFF, 0xFF, 0xFF), btn_label, &g_ui.clean_btn_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	}
 
+	// focus ring for keyboard users, only while the action is available
+	if (gp && g_ui.has_focus && g_ui.clean_state == UI_CLEAN_IDLE)
+	{
+		FLOAT ring_off = (FLOAT)_r_dc_getdpi (3, dpi);
+		FLOAT ring_w = (FLOAT)_r_dc_getdpi (2, dpi);
+
+		_ui_gp_round_rect (
+			gp,
+			(FLOAT)g_ui.clean_btn_rect.left - ring_off,
+			(FLOAT)g_ui.clean_btn_rect.top - ring_off,
+			(FLOAT)(g_ui.clean_btn_rect.right - g_ui.clean_btn_rect.left) + ring_off * 2.0f,
+			(FLOAT)(g_ui.clean_btn_rect.bottom - g_ui.clean_btn_rect.top) + ring_off * 2.0f,
+			(FLOAT)_r_dc_getdpi (8, dpi) + ring_off,
+			0,
+			_ui_argb (255, clr_accent),
+			ring_w
+		);
+	}
+
+	// 4. Square settings button (gear), right of the primary action
+	if (gp)
+	{
+		FLOAT gx = (FLOAT)((g_ui.gear_rect.left + g_ui.gear_rect.right) / 2);
+		FLOAT gy = (FLOAT)((g_ui.gear_rect.top + g_ui.gear_rect.bottom) / 2);
+		FLOAT gr = (FLOAT)_r_dc_getdpi (6, dpi);
+		FLOAT gt = (FLOAT)_r_dc_getdpi (3, dpi);
+		COLORREF clr_gear = g_ui.hover_gear ? clr_text : clr_muted;
+		GpPen* pen_gear = NULL;
+		FLOAT dir[8][2] = {
+			{ 0.0f, -1.0f }, { 0.7071f, -0.7071f }, { 1.0f, 0.0f }, { 0.7071f, 0.7071f },
+			{ 0.0f, 1.0f }, { -0.7071f, 0.7071f }, { -1.0f, 0.0f }, { -0.7071f, -0.7071f }
+		};
+		INT k;
+
+		_ui_gp_round_rect (
+			gp,
+			(FLOAT)g_ui.gear_rect.left,
+			(FLOAT)g_ui.gear_rect.top,
+			(FLOAT)(g_ui.gear_rect.right - g_ui.gear_rect.left),
+			(FLOAT)(g_ui.gear_rect.bottom - g_ui.gear_rect.top),
+			(FLOAT)_r_dc_getdpi (8, dpi),
+			_ui_argb (255, g_ui.hover_gear ? clr_hover : clr_card),
+			_ui_argb (255, clr_border),
+			1.0f
+		);
+
+		if (g_ui.gp.fn_CreatePen1 (_ui_argb (255, clr_gear), (FLOAT)_r_dc_getdpi (2, dpi), GP_UNIT_PIXEL, &pen_gear) == GP_OK && pen_gear)
+		{
+			g_ui.gp.fn_DrawEllipse (gp, pen_gear, gx - gr, gy - gr, gr * 2.0f, gr * 2.0f);
+
+			for (k = 0; k < 8; k++)
+			{
+				g_ui.gp.fn_DrawLine (
+					gp,
+					pen_gear,
+					gx + dir[k][0] * (gr - 1.0f), gy + dir[k][1] * (gr - 1.0f),
+					gx + dir[k][0] * (gr + gt), gy + dir[k][1] * (gr + gt)
+				);
+			}
+
+			g_ui.gp.fn_DeletePen (pen_gear);
+		}
+	}
+
 	if (gp)
 		g_ui.gp.fn_DeleteGraphics (gp);
 
-	BitBlt (hdc_out, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
+	if (hdc != hdc_out)
+		BitBlt (hdc_out, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
 }
 
 VOID _ui_main_mousemove (
@@ -1283,6 +1362,7 @@ VOID _ui_main_mousemove (
 	POINT pt = { x, y };
 	INT new_reg = -1;
 	BOOLEAN new_btn;
+	BOOLEAN new_gear;
 	INT i;
 
 	if (!g_ui.tracking_mouse)
@@ -1306,11 +1386,13 @@ VOID _ui_main_mousemove (
 	}
 
 	new_btn = PtInRect (&g_ui.clean_btn_rect, pt) ? TRUE : FALSE;
+	new_gear = PtInRect (&g_ui.gear_rect, pt) ? TRUE : FALSE;
 
-	if (new_reg != g_ui.hover_region || new_btn != g_ui.hover_clean_btn)
+	if (new_reg != g_ui.hover_region || new_btn != g_ui.hover_clean_btn || new_gear != g_ui.hover_gear)
 	{
 		g_ui.hover_region = new_reg;
 		g_ui.hover_clean_btn = new_btn;
+		g_ui.hover_gear = new_gear;
 		InvalidateRect (hwnd_main, NULL, FALSE);
 	}
 }
@@ -1321,10 +1403,11 @@ VOID _ui_main_mouseleave (
 {
 	g_ui.tracking_mouse = FALSE;
 
-	if (g_ui.hover_region != -1 || g_ui.hover_clean_btn)
+	if (g_ui.hover_region != -1 || g_ui.hover_clean_btn || g_ui.hover_gear)
 	{
 		g_ui.hover_region = -1;
 		g_ui.hover_clean_btn = FALSE;
+		g_ui.hover_gear = FALSE;
 		InvalidateRect (hwnd_main, NULL, FALSE);
 	}
 }
@@ -1333,7 +1416,38 @@ BOOLEAN _ui_main_ishover (
 	VOID
 )
 {
-	return (g_ui.hover_clean_btn || (g_ui.hover_region >= 0 && _ui_region_is_enabled (g_ui.hover_region)));
+	return (g_ui.hover_clean_btn || g_ui.hover_gear || (g_ui.hover_region >= 0 && _ui_region_is_enabled (g_ui.hover_region)));
+}
+
+VOID _ui_main_focus (
+	_In_ HWND hwnd_main,
+	_In_ BOOLEAN is_focused
+)
+{
+	if (g_ui.has_focus != is_focused)
+	{
+		g_ui.has_focus = is_focused;
+		_ui_invalidate_button (hwnd_main);
+	}
+}
+
+BOOLEAN _ui_trigger_clean (
+	_In_ HWND hwnd_main
+)
+{
+	if (g_ui.clean_state != UI_CLEAN_IDLE)
+		return FALSE;
+
+	KillTimer (hwnd_main, UI_STATUS_TIMER_ID);
+	g_ui.clean_state = UI_CLEAN_BUSY;
+	g_ui.line_frac = 0.0f;
+	g_ui.done_fade = 1.0f;
+	InvalidateRect (hwnd_main, &g_ui.clean_btn_rect, FALSE);
+	UpdateWindow (hwnd_main);
+
+	PostMessageW (hwnd_main, WM_COMMAND, MAKEWPARAM (IDC_CLEAN, BN_CLICKED), 0);
+
+	return TRUE;
 }
 
 BOOLEAN _ui_main_lbuttondown (
@@ -1346,15 +1460,11 @@ BOOLEAN _ui_main_lbuttondown (
 	INT i;
 
 	if (PtInRect (&g_ui.clean_btn_rect, pt))
-	{
-		KillTimer (hwnd_main, UI_STATUS_TIMER_ID);
-		g_ui.clean_state = UI_CLEAN_BUSY;
-		g_ui.line_frac = 0.0f;
-		g_ui.done_fade = 1.0f;
-		InvalidateRect (hwnd_main, &g_ui.clean_btn_rect, FALSE);
-		UpdateWindow (hwnd_main);
+		return _ui_trigger_clean (hwnd_main);
 
-		PostMessageW (hwnd_main, WM_COMMAND, MAKEWPARAM (IDC_CLEAN, BN_CLICKED), 0);
+	if (PtInRect (&g_ui.gear_rect, pt))
+	{
+		PostMessageW (hwnd_main, WM_COMMAND, MAKEWPARAM (IDM_SETTINGS, 0), 0);
 		return TRUE;
 	}
 

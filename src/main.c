@@ -2031,6 +2031,31 @@ INT_PTR CALLBACK DlgProc (
 			break;
 		}
 
+		case WM_SETFOCUS:
+		{
+			_ui_main_focus (hwnd, TRUE);
+			break;
+		}
+
+		case WM_KILLFOCUS:
+		{
+			_ui_main_focus (hwnd, FALSE);
+			break;
+		}
+
+		case WM_KEYDOWN:
+		{
+			// the whole surface is owner drawn, so the primary action has to be
+			// reachable from the keyboard as well
+			if (wparam == VK_SPACE || wparam == VK_RETURN)
+			{
+				if (GetFocus () == hwnd && _ui_trigger_clean (hwnd))
+					return TRUE;
+			}
+
+			break;
+		}
+
 		case WM_SETCURSOR:
 		{
 			if (LOWORD (lparam) == HTCLIENT && _ui_main_ishover ())
