@@ -243,6 +243,10 @@ VOID _app_memoryclean (
 				_r_tray_popup (hwnd, &GUID_TrayIcon, flags, _r_app_getname (), error_text);
 		}
 
+		// reset the busy button state, otherwise it would stay stuck on "cleaning..."
+		if (hwnd)
+			_ui_on_timer (hwnd, UI_STATUS_TIMER_ID);
+
 		return;
 	}
 
@@ -288,6 +292,9 @@ VOID _app_memoryclean (
 		}
 	}
 
+	// progress line: count the stages this mask will actually run
+	_ui_clean_begin (hwnd, mask);
+
 	// difference (before)
 	reduct_before = _app_getmemoryinfo (&mem_info);
 
@@ -300,6 +307,8 @@ VOID _app_memoryclean (
 
 		if (!NT_SUCCESS (status))
 			_r_log (LOG_LEVEL_ERROR, NULL, L"NtSetSystemInformation", status, L"MemoryEmptyWorkingSets");
+
+		_ui_clean_stage (hwnd);
 	}
 
 	// System working set
@@ -312,6 +321,8 @@ VOID _app_memoryclean (
 
 		if (!NT_SUCCESS (status))
 			_r_log (LOG_LEVEL_ERROR, NULL, L"NtSetSystemInformation", status, L"SystemFileCacheInformation");
+
+		_ui_clean_stage (hwnd);
 	}
 
 	// Modified page list (vista+)
@@ -323,6 +334,8 @@ VOID _app_memoryclean (
 
 		if (!NT_SUCCESS (status))
 			_r_log (LOG_LEVEL_ERROR, NULL, L"NtSetSystemInformation", status, L"MemoryFlushModifiedList");
+
+		_ui_clean_stage (hwnd);
 	}
 
 	// Standby list (vista+)
@@ -334,6 +347,8 @@ VOID _app_memoryclean (
 
 		if (!NT_SUCCESS (status))
 			_r_log (LOG_LEVEL_ERROR, NULL, L"NtSetSystemInformation", status, L"MemoryPurgeStandbyList");
+
+		_ui_clean_stage (hwnd);
 	}
 
 	// Standby priority-0 list (vista+)
@@ -345,6 +360,8 @@ VOID _app_memoryclean (
 
 		if (!NT_SUCCESS (status))
 			_r_log (LOG_LEVEL_ERROR, NULL, L"NtSetSystemInformation", status, L"MemoryPurgeLowPriorityStandbyList");
+
+		_ui_clean_stage (hwnd);
 	}
 
 	// Flush registry cache (win8.1+)
@@ -356,6 +373,8 @@ VOID _app_memoryclean (
 
 			if (!NT_SUCCESS (status))
 				_r_log (LOG_LEVEL_ERROR, NULL, L"NtSetSystemInformation", status, L"SystemRegistryReconciliationInformation");
+
+			_ui_clean_stage (hwnd);
 		}
 	}
 
@@ -368,6 +387,8 @@ VOID _app_memoryclean (
 
 			if (!NT_SUCCESS (status))
 				_r_log (LOG_LEVEL_ERROR, NULL, L"NtSetSystemInformation", status, L"SystemCombinePhysicalMemoryInformation");
+
+			_ui_clean_stage (hwnd);
 		}
 	}
 

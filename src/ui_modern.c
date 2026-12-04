@@ -142,6 +142,8 @@ typedef struct _UI_STATE
 	// Clean button status feedback
 	UI_CLEAN_STATE clean_state;
 	WCHAR clean_status_text[64];
+	ULONG clean_stage;
+	ULONG clean_stage_total;
 
 	// Main window hit-test rectangles
 	RECT region_rects[UI_REGION_COUNT];
@@ -166,6 +168,20 @@ static GpARGB _ui_argb (
 		((GpARGB)GetRValue (cr) << 16) |
 		((GpARGB)GetGValue (cr) << 8) |
 		((GpARGB)GetBValue (cr));
+}
+
+// Blend "top" over "base" with the given ratio (0..1), opaque result.
+static COLORREF _ui_blend (
+	_In_ COLORREF top_clr,
+	_In_ COLORREF base_clr,
+	_In_ FLOAT ratio
+)
+{
+	INT r = (INT)GetRValue (base_clr) + (INT)(((FLOAT)GetRValue (top_clr) - (FLOAT)GetRValue (base_clr)) * ratio);
+	INT g = (INT)GetGValue (base_clr) + (INT)(((FLOAT)GetGValue (top_clr) - (FLOAT)GetGValue (base_clr)) * ratio);
+	INT b = (INT)GetBValue (base_clr) + (INT)(((FLOAT)GetBValue (top_clr) - (FLOAT)GetBValue (base_clr)) * ratio);
+
+	return RGB ((BYTE)r, (BYTE)g, (BYTE)b);
 }
 
 static COLORREF _ui_ram_color (
@@ -553,9 +569,51 @@ VOID _ui_on_timer (
 		KillTimer (hwnd_main, UI_STATUS_TIMER_ID);
 		g_ui.clean_state = UI_CLEAN_IDLE;
 		g_ui.clean_status_text[0] = UNICODE_NULL;
+		g_ui.clean_stage = 0;
+		g_ui.clean_stage_total = 0;
 
 		if (IsWindowVisible (hwnd_main))
 			InvalidateRect (hwnd_main, &g_ui.clean_btn_rect, FALSE);
+	}
+}
+
+// Count the stages the given mask will actually execute on this system.
+VOID _ui_clean_begin (
+	_In_opt_ HWND hwnd_main,
+	_In_ ULONG mask
+)
+{
+	ULONG total = 0;
+	INT i;
+
+	for (i = 0; i < UI_REGION_COUNT; i++)
+	{
+		if ((mask & g_regions[i].mask) == g_regions[i].mask && _ui_region_is_enabled (i))
+			total++;
+	}
+
+	g_ui.clean_stage = 0;
+	g_ui.clean_stage_total = total;
+
+	if (hwnd_main && IsWindowVisible (hwnd_main))
+	{
+		InvalidateRect (hwnd_main, &g_ui.clean_btn_rect, FALSE);
+		UpdateWindow (hwnd_main);
+	}
+}
+
+// Advance the thin progress line by one finished cleanup stage.
+VOID _ui_clean_stage (
+	_In_opt_ HWND hwnd_main
+)
+{
+	if (g_ui.clean_stage < g_ui.clean_stage_total)
+		g_ui.clean_stage++;
+
+	if (hwnd_main && IsWindowVisible (hwnd_main))
+	{
+		InvalidateRect (hwnd_main, &g_ui.clean_btn_rect, FALSE);
+		UpdateWindow (hwnd_main);
 	}
 }
 
@@ -892,7 +950,75 @@ VOID _ui_main_paint (
 		);
 	}
 
-	_ui_draw_text (hdc, f_btn, RGB (0xFF, 0xFF, 0xFF), btn_label, &g_ui.clean_btn_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	if (g_ui.clean_state == UI_CLEAN_BUSY)
+	{
+		INT line_inset = _r_dc_getdpi (12, dpi);
+		LONG line_h = _r_dc_getdpi (3, dpi);
+		LONG line_x0 = g_ui.clean_btn_rect.left + line_inset;
+		LONG line_x1 = g_ui.clean_btn_rect.right - line_inset;
+		LONG line_y = g_ui.clean_btn_rect.bottom - _r_dc_getdpi (9, dpi);
+		LONG fill_w;
+		FLOAT frac;
+		COLORREF clr_line_bg = _ui_blend (RGB (0xFF, 0xFF, 0xFF), clr_btn, 0.16f);
+		COLORREF clr_line_fg = _ui_blend (RGB (0xFF, 0xFF, 0xFF), clr_btn, 0.88f);
+		RECT r_txt = g_ui.clean_btn_rect;
+
+		// keep the caption above the thin progress line
+		r_txt.bottom = line_y - _r_dc_getdpi (2, dpi);
+
+		_ui_draw_text (hdc, f_btn, RGB (0xFF, 0xFF, 0xFF), btn_label, &r_txt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+		// stage counter (e.g. 3/7), right aligned on the caption row
+		if (g_ui.clean_stage_total > 0)
+		{
+			WCHAR stg[24];
+			RECT r_stg = r_txt;
+
+			r_stg.left = r_stg.right - _r_dc_getdpi (64, dpi);
+			r_stg.right -= _r_dc_getdpi (16, dpi);
+
+			_r_str_printf (stg, RTL_NUMBER_OF (stg), L"%lu/%lu", g_ui.clean_stage, g_ui.clean_stage_total);
+			_ui_draw_text (hdc, f_sub, _ui_blend (RGB (0xFF, 0xFF, 0xFF), clr_btn, 0.74f), stg, &r_stg, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+		}
+
+		if (gp && line_x1 > line_x0)
+		{
+			frac = (g_ui.clean_stage_total > 0) ? ((FLOAT)g_ui.clean_stage / (FLOAT)g_ui.clean_stage_total) : 0.0f;
+
+			_ui_gp_round_rect (
+				gp,
+				(FLOAT)line_x0,
+				(FLOAT)line_y,
+				(FLOAT)(line_x1 - line_x0),
+				(FLOAT)line_h,
+				(FLOAT)line_h / 2.0f,
+				_ui_argb (255, clr_line_bg),
+				0,
+				0.0f
+			);
+
+			fill_w = (LONG)((FLOAT)(line_x1 - line_x0) * frac);
+
+			if (fill_w > line_h)
+			{
+				_ui_gp_round_rect (
+					gp,
+					(FLOAT)line_x0,
+					(FLOAT)line_y,
+					(FLOAT)fill_w,
+					(FLOAT)line_h,
+					(FLOAT)line_h / 2.0f,
+					_ui_argb (255, clr_line_fg),
+					0,
+					0.0f
+				);
+			}
+		}
+	}
+	else
+	{
+		_ui_draw_text (hdc, f_btn, RGB (0xFF, 0xFF, 0xFF), btn_label, &g_ui.clean_btn_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	}
 
 	if (gp)
 		g_ui.gp.fn_DeleteGraphics (gp);

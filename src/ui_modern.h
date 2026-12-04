@@ -38,6 +38,17 @@ VOID _ui_notify_cleaned (
 	_In_ ULONG64 freed_bytes
 );
 
+// Cleanup progress: start a run (counts the stages the given mask will execute)
+VOID _ui_clean_begin (
+	_In_opt_ HWND hwnd_main,
+	_In_ ULONG mask
+);
+
+// Cleanup progress: one cleanup stage finished, advance the thin progress line
+VOID _ui_clean_stage (
+	_In_opt_ HWND hwnd_main
+);
+
 VOID _ui_on_timer (
 	_In_ HWND hwnd_main,
 	_In_ UINT_PTR timer_id
