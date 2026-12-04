@@ -16,6 +16,8 @@
 - **最新提交**：
   - `885761e`：`feat: add CPU monitor, 3-ring modern UI, tray hover flyout & GitHub Actions build`
   - `f33f527`：`fix: enlarge main window height, add clean status feedback, bigger squircle tray icon, restore lightweight native tooltip`
+  - `9f20263`：`docs: add HANDOFF.md for project continuation`
+  - `6a07f6e`：`feat: real stage progress line on clean button, fix stuck busy state without elevation`
 
 ### ⚠️ 重要版本说明（为什么基于 `v.3.5.1` 而不是上游 `master`）
 上游 `henrypp/memreduct` 的 `master`（未发布的 `v3.5.3`）依赖作者**未公开推送的私有新版 `routine` 库**（例如 3 参数的 `_r_config_getulong`、`_r_fs_getvolumemountpoints` 等）。公开仓库 `https://github.com/henrypp/routine` 停留在 `f768aeaaf69b63819fe0500ed64f456b60ba02f7`（2025 年初 API）。
@@ -40,9 +42,9 @@
 | 文件 | 改动类型 | 职责说明 |
 | :--- | :---: | :--- |
 | `src/ui_modern.h` | 新增 | 现代 UI、CPU 采样、清理状态回调、双行托盘图标接口声明 |
-| `src/ui_modern.c` | 新增 | 核心 UI 渲染模块（~670 行纯 C）：<br>1. **CPU 采样**：`GetSystemTimes()` 差值计算 `0~100%`<br>2. **动态 GDI+ Flat API**：运行时加载 `gdiplus.dll`，绘制抗锯齿圆环进度条、圆角卡片、自定义复选框<br>3. **主窗口双缓冲重绘**：顶部三圆环卡片（物理内存 / 虚拟内存 / CPU，支持深浅主题随 `_r_theme_isenabled()` 切换）+ 中部 7 项中文清理区域（与 `ReductMask2` 双向同步，`备用列表*` 与 `备用列表(无优先级)` 互斥）+ 底部全宽清理按钮（支持 `正在清理...` → `✓ 已释放 X.XX GB` 3 秒绿色反馈）<br>4. **饱满圆角方框双行托盘图标**：上行物理内存 %（带原版警告/危险变色）+ 下行高对比度亮冰青色 CPU % |
+| `src/ui_modern.c` | 新增 | 核心 UI 渲染模块（~780 行纯 C）：<br>1. **CPU 采样**：`GetSystemTimes()` 差值计算 `0~100%`<br>2. **动态 GDI+ Flat API**：运行时加载 `gdiplus.dll`，绘制抗锯齿圆环进度条、圆角卡片、自定义复选框<br>3. **主窗口双缓冲重绘**：顶部三圆环卡片（物理内存 / 虚拟内存 / CPU，支持深浅主题随 `_r_theme_isenabled()` 切换）+ 中部 7 项中文清理区域（与 `ReductMask2` 双向同步，`备用列表*` 与 `备用列表(无优先级)` 互斥）+ 底部全宽清理按钮（支持 `正在清理...` → `✓ 已释放 X.XX GB` 3 秒绿色反馈）<br>4. **清理进度线**：`_ui_clean_begin()` / `_ui_clean_stage()` 在按钮底边内侧画 3px 细进度线（轨道 = 白色 16% 叠加在按钮底色上，填充 = 88%），文字上移让位，右侧小号 `n/N` 阶段计数；`_ui_blend()` 做不透明混色，避免 GDI+ 无渐变刷<br>5. **饱满圆角方框双行托盘图标**：上行物理内存 %（带原版警告/危险变色）+ 下行高对比度亮冰青色 CPU % |
 | `src/main.h` | 最小修改 | 在 `STATIC_DATA` 中新增 `ULONG cpu_prev;`；导出 `extern STATIC_DATA config;`、`_app_drawbackground`、`_app_iconredraw` |
-| `src/main.c` | 最小钩子 | 仅接入生命周期、绘图、鼠标交互与状态回调：<br>- `_app_memoryclean`：清理后调用 `_ui_notify_cleaned` + `_app_iconredraw`；取消确认或无权限时复位按钮状态<br>- `_app_timercallback`：更新 CPU、绘制双行托盘图标、设置 4 行原生 Tooltip、刷新 UI<br>- `DlgProc`：挂载 `WM_INITDIALOG` / `WM_DESTROY` / `WM_ERASEBKGND` / `WM_PAINT` / `WM_MOUSEMOVE` / `WM_MOUSELEAVE` / `WM_SETCURSOR` / `WM_LBUTTONDOWN` / `WM_TIMER` / `WM_DPICHANGED` / `IDM_USEDARKTHEME` |
+| `src/main.c` | 最小钩子 | 仅接入生命周期、绘图、鼠标交互与状态回调：<br>- `_app_memoryclean`：`_ui_clean_begin (hwnd, mask)` 统计本次要跑的阶段数；**每个 `NtSetSystemInformation` 阶段之后各加一行 `_ui_clean_stage (hwnd)`** 推进进度线（顺序：工作集 → 系统工作集 → 已修改页面 → 备用列表 → 备用列表(无优先级) → 注册表 → 合并列表）；清理后 `_ui_notify_cleaned` + `_app_iconredraw`；取消确认、无 UAC 权限时调 `_ui_on_timer` 复位按钮（无权限分支原先会一直卡在 `正在清理...`，已修）<br>- `_app_timercallback`：更新 CPU、绘制双行托盘图标、设置 4 行原生 Tooltip、刷新 UI<br>- `DlgProc`：挂载 `WM_INITDIALOG` / `WM_DESTROY` / `WM_ERASEBKGND` / `WM_PAINT` / `WM_MOUSEMOVE` / `WM_MOUSELEAVE` / `WM_SETCURSOR` / `WM_LBUTTONDOWN` / `WM_TIMER` / `WM_DPICHANGED` / `IDM_USEDARKTHEME` |
 | `src/resource.rc` | 最小修改 | `IDD_MAIN` 对话框尺寸调整为 `340, 282`（旧 `IDC_LISTVIEW` 与 `IDC_CLEAN` 保留在模板中并隐藏，确保兼容） |
 | `memreduct.vcxproj` / `.filters` | 最小修改 | 注册 `src\ui_modern.c` 与 `src\ui_modern.h` |
 | `.github/workflows/build.yml` | 新增 | 自动拉取 `memreduct` 与锁定版 `routine`，自动探测 `PlatformToolset`（v143/v145），编译 `Release|x64`，打包上传 `memreduct-plus-x64`（含 `memreduct.exe` 和 `memreduct-plus-x64.zip`） |
