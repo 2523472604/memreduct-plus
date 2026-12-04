@@ -1454,7 +1454,7 @@ HICON _ui_iconcreate_dual (
 	HFONT hfont_top, hfont_bot;
 	LOGFONTW lf = {0};
 	COLORREF bg_color, ram_text_clr, cpu_text_clr;
-	RECT rc_top, rc_bot, rc_sep;
+	RECT rc_top, rc_bot;
 	WCHAR txt_ram[8], txt_cpu[8];
 	INT prev_mode, w, h, half_h;
 	BOOLEAN is_border, is_round, is_transparent, has_danger;
@@ -1507,19 +1507,19 @@ HICON _ui_iconcreate_dual (
 	half_h = h / 2;
 
 	// Full-bleed rects with slight overlap into padding for maximum legibility
+	// no separator line: at 16px it read as a fraction slash ("48/6")
 	SetRect (&rc_top, 0, -1, w, half_h + 1);
 	SetRect (&rc_bot, 0, half_h - 1, w, h + 1);
-	SetRect (&rc_sep, UI_MAX (2, w / 8), half_h, w - UI_MAX (2, w / 8), half_h + 1);
 
 	lf.lfWeight = FW_BOLD;
 	lf.lfCharSet = DEFAULT_CHARSET;
 	lf.lfQuality = _r_config_getboolean (L"TrayUseAntialiasing", TRUE) ? CLEARTYPE_QUALITY : NONANTIALIASED_QUALITY;
 	_r_str_copy (lf.lfFaceName, LF_FACESIZE, L"Segoe UI");
 
-	lf.lfHeight = -UI_MAX (9, (INT)((FLOAT)h * 0.56f));
+	lf.lfHeight = -UI_MAX (9, (INT)((FLOAT)h * 0.58f));
 	hfont_top = CreateFontIndirectW (&lf);
 
-	lf.lfHeight = -UI_MAX (9, (INT)((FLOAT)h * 0.52f));
+	lf.lfHeight = -UI_MAX (9, (INT)((FLOAT)h * 0.50f));
 	hfont_bot = CreateFontIndirectW (&lf);
 
 	// Color DC
@@ -1534,9 +1534,6 @@ HICON _ui_iconcreate_dual (
 		&config.icon_size,
 		is_round
 	);
-
-	if (!is_transparent)
-		_r_dc_fillrect (config.hdc, &rc_sep, RGB (0x94, 0xA3, 0xB8));
 
 	prev_font = SelectObject (config.hdc, hfont_top);
 	SetTextColor (config.hdc, ram_text_clr);
