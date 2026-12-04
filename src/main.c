@@ -5,6 +5,7 @@
 
 #include "main.h"
 #include "rapp.h"
+#include "ui_modern.h"
 
 #include "resource.h"
 
@@ -588,12 +589,14 @@ VOID CALLBACK _app_timercallback (
 	HICON hicon = NULL;
 	LONG64 timestamp;
 	ULONG percent;
+	ULONG cpu_percent;
 	BOOLEAN is_clean = FALSE;
 
 	if (id_event != UID)
 		return;
 
 	_app_getmemoryinfo (&mem_info);
+	cpu_percent = _ui_update_cpu ();
 
 	// autocleanup functional
 	if (_r_sys_iselevated ())
@@ -617,25 +620,22 @@ VOID CALLBACK _app_timercallback (
 	}
 
 	// check previous percent to prevent icon redraw
-	if (!config.ms_prev || config.ms_prev != mem_info.physical_memory.percent)
+	if (!config.ms_prev || config.ms_prev != mem_info.physical_memory.percent || config.cpu_prev != cpu_percent)
 	{
 		config.ms_prev = mem_info.physical_memory.percent; // store last percentage value (required!)
+		config.cpu_prev = cpu_percent;
 
-		hicon = _app_iconcreate (config.ms_prev);
+		hicon = _ui_iconcreate_dual (config.ms_prev, cpu_percent, _app_getwarningvalue (), _app_getdangervalue ());
 	}
 
-	_r_tray_setinfoformat (
+	_r_tray_setinfo (
 		hwnd,
 		&GUID_TrayIcon,
 		hicon,
-		L"%s: %" TEXT (PR_DOUBLE) L"%%\r\n%s: %" TEXT (PR_DOUBLE) L"%%\r\n%s: %" TEXT (PR_DOUBLE) L"%%",
-		_r_locale_getstring (IDS_GROUP_1),
-		mem_info.physical_memory.percent_f,
-		_r_locale_getstring (IDS_GROUP_2),
-		mem_info.page_file.percent_f,
-		_r_locale_getstring (IDS_GROUP_3),
-		mem_info.system_cache.percent_f
+		L""
 	);
+
+	_ui_update_metrics (hwnd, &mem_info, cpu_percent);
 
 	if (!_r_wnd_isvisible (hwnd, FALSE))
 		return;
@@ -698,6 +698,7 @@ VOID _app_iconredraw (
 )
 {
 	config.ms_prev = 0;
+	config.cpu_prev = 0xFFFFFFFFUL;
 
 	if (hwnd)
 		_app_timercallback (hwnd, 0, UID, 0);
@@ -1797,6 +1798,7 @@ INT_PTR CALLBACK DlgProc (
 			_r_app_sethwnd (hwnd); // HACK!!!
 
 			_app_initialize (hwnd);
+			_ui_init (hwnd);
 
 			SetTimer (hwnd, UID, TIMER, &_app_timercallback);
 
@@ -1806,6 +1808,8 @@ INT_PTR CALLBACK DlgProc (
 		case WM_DESTROY:
 		{
 			KillTimer (hwnd, UID);
+
+			_ui_uninit ();
 
 			_r_tray_destroy (hwnd, &GUID_TrayIcon);
 
@@ -1839,7 +1843,7 @@ INT_PTR CALLBACK DlgProc (
 
 			_app_iconinit (dpi_value);
 
-			_r_tray_create (hwnd, &GUID_TrayIcon, RM_TRAYICON, _app_iconcreate (0), _r_app_getname (), FALSE);
+			_r_tray_create (hwnd, &GUID_TrayIcon, RM_TRAYICON, _ui_iconcreate_dual (0, _ui_get_cpu (), _app_getwarningvalue (), _app_getdangervalue ()), L"", FALSE);
 
 			_app_iconredraw (hwnd);
 
@@ -1862,7 +1866,7 @@ INT_PTR CALLBACK DlgProc (
 
 			_app_iconinit (dpi_value);
 
-			_r_tray_create (hwnd, &GUID_TrayIcon, RM_TRAYICON, _app_iconcreate (0), _r_app_getname (), FALSE);
+			_r_tray_create (hwnd, &GUID_TrayIcon, RM_TRAYICON, _ui_iconcreate_dual (0, _ui_get_cpu (), _app_getwarningvalue (), _app_getdangervalue ()), L"", FALSE);
 
 			_app_iconredraw (hwnd);
 
@@ -1929,6 +1933,8 @@ INT_PTR CALLBACK DlgProc (
 			_app_iconredraw (hwnd);
 
 			_app_resizecolumns (hwnd);
+			_ui_main_layout (hwnd);
+			InvalidateRect (hwnd, NULL, FALSE);
 
 			if (!_r_sys_iselevated ())
 			{
@@ -1938,6 +1944,11 @@ INT_PTR CALLBACK DlgProc (
 			}
 
 			break;
+		}
+
+		case WM_ERASEBKGND:
+		{
+			return TRUE;
 		}
 
 		case WM_PAINT:
@@ -1950,9 +1961,41 @@ INT_PTR CALLBACK DlgProc (
 			if (!hdc)
 				break;
 
-			_r_dc_drawwindow (hdc, hwnd, TRUE);
+			_ui_main_paint (hwnd, hdc, _app_getwarningvalue (), _app_getdangervalue ());
 
 			EndPaint (hwnd, &ps);
+
+			break;
+		}
+
+		case WM_MOUSEMOVE:
+		{
+			_ui_main_mousemove (hwnd, (SHORT)LOWORD (lparam), (SHORT)HIWORD (lparam));
+			break;
+		}
+
+		case WM_MOUSELEAVE:
+		{
+			_ui_main_mouseleave (hwnd);
+			break;
+		}
+
+		case WM_SETCURSOR:
+		{
+			if (LOWORD (lparam) == HTCLIENT && _ui_main_ishover ())
+			{
+				SetCursor (LoadCursorW (NULL, IDC_HAND));
+				SetWindowLongPtrW (hwnd, DWLP_MSGRESULT, TRUE);
+				return TRUE;
+			}
+
+			break;
+		}
+
+		case WM_LBUTTONDOWN:
+		{
+			if (_ui_main_lbuttondown (hwnd, (SHORT)LOWORD (lparam), (SHORT)HIWORD (lparam)))
+				return TRUE;
 
 			break;
 		}
@@ -2068,8 +2111,17 @@ INT_PTR CALLBACK DlgProc (
 		{
 			switch (LOWORD (lparam))
 			{
+				case NIN_POPUPOPEN:
+				case WM_MOUSEMOVE:
+				{
+					_ui_flyout_show (hwnd, _app_getwarningvalue (), _app_getdangervalue ());
+					break;
+				}
+
 				case NIN_KEYSELECT:
 				{
+					_ui_flyout_hide ();
+
 					if (GetForegroundWindow () != hwnd)
 						_r_wnd_toggle (hwnd, TRUE);
 
@@ -2082,6 +2134,8 @@ INT_PTR CALLBACK DlgProc (
 				{
 					LONG action;
 					BOOLEAN is_singleclick;
+
+					_ui_flyout_hide ();
 
 					is_singleclick = _r_config_getboolean (L"IsTrayIconSingleClick", TRUE);
 
@@ -2144,6 +2198,8 @@ INT_PTR CALLBACK DlgProc (
 					HMENU hsubmenu_interval;
 					ULONG mask;
 					BOOLEAN is_enabled;
+
+					_ui_flyout_hide ();
 
 					SetForegroundWindow (hwnd); // don't touch
 
@@ -2363,6 +2419,9 @@ INT_PTR CALLBACK DlgProc (
 					_r_theme_enable (hwnd, is_enabled);
 					_r_menu_checkitem (GetMenu (hwnd), ctrl_id, 0, MF_BYCOMMAND, is_enabled);
 
+					InvalidateRect (hwnd, NULL, FALSE);
+					_ui_flyout_redraw ();
+
 					break;
 				}
 
@@ -2460,6 +2519,8 @@ INT_PTR CALLBACK DlgProc (
 					}
 
 					_r_config_setulong (L"ReductMask2", (mask & new_mask) != 0 ? (mask & ~new_mask) : (mask | new_mask));
+
+					InvalidateRect (hwnd, NULL, FALSE);
 
 					break;
 				}

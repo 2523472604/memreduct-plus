@@ -65,7 +65,19 @@ typedef struct _STATIC_DATA
 	HFONT hfont;
 	RECT icon_size;
 	ULONG ms_prev;
+	ULONG cpu_prev;
 } STATIC_DATA, *PSTATIC_DATA;
+
+extern STATIC_DATA config;
+
+VOID _app_drawbackground (
+	_In_ HDC hdc,
+	_In_ COLORREF bg_clr,
+	_In_ COLORREF pen_clr,
+	_In_ COLORREF brush_clr,
+	_In_ LPCRECT rect,
+	_In_ BOOLEAN is_round
+);
 
 typedef enum _CLEANUP_SOURCE_ENUM
 {

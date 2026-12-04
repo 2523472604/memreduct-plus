@@ -1,0 +1,72 @@
+name: Build Mem Reduct+ (x64)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Mem Reduct+
+        uses: actions/checkout@v4
+        with:
+          path: memreduct
+
+      - name: Checkout henrypp/routine (pinned compatible commit)
+        uses: actions/checkout@v4
+        with:
+          repository: henrypp/routine
+          ref: f768aeaaf69b63819fe0500ed64f456b60ba02f7
+          path: routine
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Detect installed MSVC PlatformToolset and build x64 Release
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Write-Host "VS Path: $vsPath"
+
+          $toolset = "v143"
+          if ($vsPath -match "\\18\\" -or $vsPath -match "\\2026\\") {
+            $toolset = "v145"
+          } elseif ($vsPath -match "\\2022\\") {
+            $toolset = "v143"
+          } elseif ($vsPath -match "\\2019\\") {
+            $toolset = "v142"
+          }
+          Write-Host "Using PlatformToolset: $toolset"
+
+          msbuild memreduct\memreduct.sln `
+            /p:Configuration=Release `
+            /p:Platform=x64 `
+            /p:PlatformToolset=$toolset `
+            /m `
+            /v:minimal
+
+      - name: Package portable release
+        shell: pwsh
+        run: |
+          $outDir = "dist\memreduct-plus-x64"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          Copy-Item "memreduct\bin\64\memreduct.exe" "$outDir\"
+          if (Test-Path "memreduct\bin\memreduct.lng") { Copy-Item "memreduct\bin\memreduct.lng" "$outDir\" }
+          if (Test-Path "memreduct\bin\i18n") { Copy-Item "memreduct\bin\i18n" "$outDir\i18n" -Recurse }
+          if (Test-Path "memreduct\LICENSE") { Copy-Item "memreduct\LICENSE" "$outDir\" }
+          if (Test-Path "memreduct\README.md") { Copy-Item "memreduct\README.md" "$outDir\" }
+          Compress-Archive -Path "$outDir\*" -DestinationPath "dist\memreduct-plus-x64.zip" -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: memreduct-plus-x64
+          path: |
+            dist/memreduct-plus-x64.zip
+            memreduct/bin/64/memreduct.exe
+          if-no-files-found: error
