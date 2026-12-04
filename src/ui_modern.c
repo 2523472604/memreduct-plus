@@ -87,6 +87,11 @@ typedef struct _GP_API
 
 #define UI_REGION_COUNT 7
 
+// Progress line animation
+#define UI_ANIM_MS       120	// duration of one stage advance
+#define UI_ANIM_FADE_MS  160	// busy -> done color fade
+#define UI_ANIM_FRAME_MS 10
+
 typedef struct _UI_REGION_ITEM
 {
 	ULONG mask;
@@ -144,6 +149,29 @@ typedef struct _UI_STATE
 	WCHAR clean_status_text[64];
 	ULONG clean_stage;
 	ULONG clean_stage_total;
+	FLOAT line_frac;		// currently displayed progress (animated)
+	FLOAT done_fade;		// busy -> done color fade (0..1)
+
+	// Cached GDI resources (recreated only on size / dpi change)
+	HDC mem_dc;
+	HBITMAP mem_bmp;
+	HGDIOBJ mem_old_bmp;
+	LONG mem_w;
+	LONG mem_h;
+	HFONT f_card_title;
+	HFONT f_pct;
+	HFONT f_sub;
+	HFONT f_sec;
+	HFONT f_hint;
+	HFONT f_cb;
+	HFONT f_btn;
+	INT font_dpi;
+
+	// Last painted metrics, used to skip redundant repaints
+	R_MEMORY_INFO last_info;
+	ULONG last_cpu;
+	BOOLEAN last_valid;
+	ULONG last_mask;
 
 	// Main window hit-test rectangles
 	RECT region_rects[UI_REGION_COUNT];
@@ -528,6 +556,206 @@ ULONG _ui_get_cpu (
 }
 
 // ---------------------------------------------------------------------------
+// Cached drawing resources
+// ---------------------------------------------------------------------------
+
+// Create the font set once; recreate only when the dpi changes.
+static VOID _ui_fonts_update (
+	_In_ INT dpi
+)
+{
+	if (g_ui.font_dpi == dpi && g_ui.f_btn)
+		return;
+
+	DeleteObject (g_ui.f_card_title);
+	DeleteObject (g_ui.f_pct);
+	DeleteObject (g_ui.f_sub);
+	DeleteObject (g_ui.f_sec);
+	DeleteObject (g_ui.f_hint);
+	DeleteObject (g_ui.f_cb);
+	DeleteObject (g_ui.f_btn);
+
+	g_ui.f_card_title = _ui_create_font (dpi, 9, FW_SEMIBOLD);
+	g_ui.f_pct        = _ui_create_font (dpi, 12, FW_BOLD);
+	g_ui.f_sub        = _ui_create_font (dpi, 8, FW_NORMAL);
+	g_ui.f_sec        = _ui_create_font (dpi, 9, FW_SEMIBOLD);
+	g_ui.f_hint       = _ui_create_font (dpi, 8, FW_NORMAL);
+	g_ui.f_cb         = _ui_create_font (dpi, 9, FW_NORMAL);
+	g_ui.f_btn        = _ui_create_font (dpi, 10, FW_SEMIBOLD);
+
+	g_ui.font_dpi = dpi;
+}
+
+// Get (and lazily create) the double buffer for the given client size.
+static HDC _ui_backbuffer (
+	_In_ INT w,
+	_In_ INT h
+)
+{
+	HDC hscreen;
+
+	if (g_ui.mem_dc && g_ui.mem_w == w && g_ui.mem_h == h)
+		return g_ui.mem_dc;
+
+	if (g_ui.mem_dc)
+	{
+		SelectObject (g_ui.mem_dc, g_ui.mem_old_bmp);
+		DeleteObject (g_ui.mem_bmp);
+		DeleteDC (g_ui.mem_dc);
+
+		g_ui.mem_dc = NULL;
+		g_ui.mem_bmp = NULL;
+		g_ui.mem_old_bmp = NULL;
+	}
+
+	hscreen = GetDC (NULL);
+
+	if (!hscreen)
+		return NULL;
+
+	g_ui.mem_dc = CreateCompatibleDC (hscreen);
+	g_ui.mem_bmp = CreateCompatibleBitmap (hscreen, w, h);
+
+	ReleaseDC (NULL, hscreen);
+
+	if (!g_ui.mem_dc || !g_ui.mem_bmp)
+		return NULL;
+
+	g_ui.mem_old_bmp = SelectObject (g_ui.mem_dc, g_ui.mem_bmp);
+	g_ui.mem_w = w;
+	g_ui.mem_h = h;
+
+	return g_ui.mem_dc;
+}
+
+// Dispatch only paint / timer messages, so an in-place animation can run
+// while a long synchronous cleanup operation is executing on the UI thread.
+static VOID _ui_pump_paint (VOID)
+{
+	MSG msg;
+
+	while (PeekMessageW (&msg, NULL, WM_PAINT, WM_PAINT, PM_REMOVE))
+	{
+		TranslateMessage (&msg);
+		DispatchMessageW (&msg);
+	}
+
+	while (PeekMessageW (&msg, NULL, WM_ERASEBKGND, WM_ERASEBKGND, PM_REMOVE))
+	{
+		DispatchMessageW (&msg);
+	}
+
+	while (PeekMessageW (&msg, NULL, WM_TIMER, WM_TIMER, PM_REMOVE))
+	{
+		TranslateMessage (&msg);
+		DispatchMessageW (&msg);
+	}
+}
+
+// Invalidate just the clean button (the only part that animates).
+static VOID _ui_invalidate_button (
+	_In_ HWND hwnd_main
+)
+{
+	if (!hwnd_main)
+		return;
+
+	if (IsRectEmpty (&g_ui.clean_btn_rect))
+		InvalidateRect (hwnd_main, NULL, FALSE);
+	else
+		InvalidateRect (hwnd_main, &g_ui.clean_btn_rect, FALSE);
+}
+
+// Animate the progress line towards the given target fraction (easeOutCubic).
+static VOID _ui_anim_to (
+	_In_ HWND hwnd_main,
+	_In_ FLOAT target,
+	_In_ INT duration_ms
+)
+{
+	ULONGLONG start;
+	FLOAT from = g_ui.line_frac;
+	FLOAT t, ease;
+
+	if (!hwnd_main || !IsWindowVisible (hwnd_main))
+	{
+		g_ui.line_frac = target;
+		return;
+	}
+
+	if (target <= from || duration_ms <= 0)
+	{
+		g_ui.line_frac = target;
+		_ui_invalidate_button (hwnd_main);
+		UpdateWindow (hwnd_main);
+
+		return;
+	}
+
+	start = GetTickCount64 ();
+
+	for (;;)
+	{
+		t = (FLOAT)(GetTickCount64 () - start) / (FLOAT)duration_ms;
+
+		if (t > 1.0f)
+			t = 1.0f;
+
+		ease = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+
+		g_ui.line_frac = from + (target - from) * ease;
+
+		_ui_invalidate_button (hwnd_main);
+		UpdateWindow (hwnd_main);
+		_ui_pump_paint ();
+
+		if (t >= 1.0f)
+			break;
+
+		Sleep (UI_ANIM_FRAME_MS);
+	}
+
+	g_ui.line_frac = target;
+}
+
+// Fade the clean button from "busy" into the "done" color.
+static VOID _ui_fade_done (
+	_In_ HWND hwnd_main
+)
+{
+	ULONGLONG start;
+
+	if (!hwnd_main || !IsWindowVisible (hwnd_main))
+	{
+		g_ui.done_fade = 1.0f;
+		return;
+	}
+
+	start = GetTickCount64 ();
+
+	for (;;)
+	{
+		FLOAT t = (FLOAT)(GetTickCount64 () - start) / (FLOAT)UI_ANIM_FADE_MS;
+
+		if (t > 1.0f)
+			t = 1.0f;
+
+		g_ui.done_fade = t;
+
+		_ui_invalidate_button (hwnd_main);
+		UpdateWindow (hwnd_main);
+		_ui_pump_paint ();
+
+		if (t >= 1.0f)
+			break;
+
+		Sleep (UI_ANIM_FRAME_MS);
+	}
+
+	g_ui.done_fade = 1.0f;
+}
+
+// ---------------------------------------------------------------------------
 // Clean Status Feedback
 // ---------------------------------------------------------------------------
 
@@ -538,7 +766,11 @@ VOID _ui_notify_cleaned (
 {
 	WCHAR size_buf[32];
 
+	// complete the progress line first, so it never jumps straight to green
+	_ui_anim_to (hwnd_main, 1.0f, UI_ANIM_MS);
+
 	g_ui.clean_state = UI_CLEAN_DONE;
+	g_ui.done_fade = 0.0f;
 
 	if (freed_bytes >= 1024ULL * 1024ULL)
 	{
@@ -555,8 +787,13 @@ VOID _ui_notify_cleaned (
 		SetTimer (hwnd_main, UI_STATUS_TIMER_ID, 3000, NULL);
 
 		if (IsWindowVisible (hwnd_main))
+		{
 			InvalidateRect (hwnd_main, NULL, FALSE);
+			UpdateWindow (hwnd_main);
+		}
 	}
+
+	_ui_fade_done (hwnd_main);
 }
 
 VOID _ui_on_timer (
@@ -571,9 +808,11 @@ VOID _ui_on_timer (
 		g_ui.clean_status_text[0] = UNICODE_NULL;
 		g_ui.clean_stage = 0;
 		g_ui.clean_stage_total = 0;
+		g_ui.line_frac = 0.0f;
+		g_ui.done_fade = 0.0f;
 
 		if (IsWindowVisible (hwnd_main))
-			InvalidateRect (hwnd_main, &g_ui.clean_btn_rect, FALSE);
+			_ui_invalidate_button (hwnd_main);
 	}
 }
 
@@ -594,10 +833,12 @@ VOID _ui_clean_begin (
 
 	g_ui.clean_stage = 0;
 	g_ui.clean_stage_total = total;
+	g_ui.line_frac = 0.0f;
+	g_ui.done_fade = 1.0f;
 
 	if (hwnd_main && IsWindowVisible (hwnd_main))
 	{
-		InvalidateRect (hwnd_main, &g_ui.clean_btn_rect, FALSE);
+		_ui_invalidate_button (hwnd_main);
 		UpdateWindow (hwnd_main);
 	}
 }
@@ -610,9 +851,11 @@ VOID _ui_clean_stage (
 	if (g_ui.clean_stage < g_ui.clean_stage_total)
 		g_ui.clean_stage++;
 
-	if (hwnd_main && IsWindowVisible (hwnd_main))
+	if (g_ui.clean_stage_total > 0)
+		_ui_anim_to (hwnd_main, (FLOAT)g_ui.clean_stage / (FLOAT)g_ui.clean_stage_total, UI_ANIM_MS);
+	else if (hwnd_main && IsWindowVisible (hwnd_main))
 	{
-		InvalidateRect (hwnd_main, &g_ui.clean_btn_rect, FALSE);
+		_ui_invalidate_button (hwnd_main);
 		UpdateWindow (hwnd_main);
 	}
 }
@@ -644,8 +887,6 @@ VOID _ui_main_paint (
 {
 	RECT rc;
 	HDC hdc;
-	HBITMAP hbmp;
-	HGDIOBJ old_bmp;
 	GpGraphics* gp = NULL;
 	LONG dpi;
 	BOOLEAN is_dark;
@@ -683,7 +924,13 @@ VOID _ui_main_paint (
 
 	if (g_ui.clean_state == UI_CLEAN_DONE)
 	{
-		clr_btn = RGB (0x05, 0x96, 0x69); // Emerald green feedback
+		// fade from the busy blue into the emerald feedback color
+		clr_btn = _ui_blend (
+			RGB (0x05, 0x96, 0x69),
+			is_dark ? RGB (0x1E, 0x40, 0xAF) : RGB (0x37, 0x41, 0x51),
+			g_ui.done_fade
+		);
+
 		btn_label = g_ui.clean_status_text;
 	}
 	else if (g_ui.clean_state == UI_CLEAN_BUSY)
@@ -699,22 +946,25 @@ VOID _ui_main_paint (
 		btn_label = L"\u4E00\u952E\u6E05\u7406\u5185\u5B58";
 	}
 
-	hdc = CreateCompatibleDC (hdc_out);
-	hbmp = CreateCompatibleBitmap (hdc_out, w, h);
-	old_bmp = SelectObject (hdc, hbmp);
+	hdc = _ui_backbuffer (w, h);
+
+	if (!hdc)
+		return;
 
 	_r_dc_fillrect (hdc, &rc, clr_bg);
 
 	if (g_ui.gp.ready && g_ui.gp.fn_CreateFromHDC (hdc, &gp) == GP_OK && gp)
 		g_ui.gp.fn_SetSmoothingMode (gp, GP_SMOOTHING_ANTIALIAS);
 
-	f_card_title = _ui_create_font (dpi, 9, FW_SEMIBOLD);
-	f_pct        = _ui_create_font (dpi, 12, FW_BOLD);
-	f_sub        = _ui_create_font (dpi, 8, FW_NORMAL);
-	f_sec        = _ui_create_font (dpi, 9, FW_SEMIBOLD);
-	f_hint       = _ui_create_font (dpi, 8, FW_NORMAL);
-	f_cb         = _ui_create_font (dpi, 9, FW_NORMAL);
-	f_btn        = _ui_create_font (dpi, 10, FW_SEMIBOLD);
+	_ui_fonts_update (dpi);
+
+	f_card_title = g_ui.f_card_title;
+	f_pct        = g_ui.f_pct;
+	f_sub        = g_ui.f_sub;
+	f_sec        = g_ui.f_sec;
+	f_hint       = g_ui.f_hint;
+	f_cb         = g_ui.f_cb;
+	f_btn        = g_ui.f_btn;
 
 	pad = _r_dc_getdpi (12, dpi);
 	gap = _r_dc_getdpi (10, dpi);
@@ -958,7 +1208,6 @@ VOID _ui_main_paint (
 		LONG line_x1 = g_ui.clean_btn_rect.right - line_inset;
 		LONG line_y = g_ui.clean_btn_rect.bottom - _r_dc_getdpi (9, dpi);
 		LONG fill_w;
-		FLOAT frac;
 		COLORREF clr_line_bg = _ui_blend (RGB (0xFF, 0xFF, 0xFF), clr_btn, 0.16f);
 		COLORREF clr_line_fg = _ui_blend (RGB (0xFF, 0xFF, 0xFF), clr_btn, 0.88f);
 		RECT r_txt = g_ui.clean_btn_rect;
@@ -983,7 +1232,6 @@ VOID _ui_main_paint (
 
 		if (gp && line_x1 > line_x0)
 		{
-			frac = (g_ui.clean_stage_total > 0) ? ((FLOAT)g_ui.clean_stage / (FLOAT)g_ui.clean_stage_total) : 0.0f;
 
 			_ui_gp_round_rect (
 				gp,
@@ -997,7 +1245,7 @@ VOID _ui_main_paint (
 				0.0f
 			);
 
-			fill_w = (LONG)((FLOAT)(line_x1 - line_x0) * frac);
+			fill_w = (LONG)((FLOAT)(line_x1 - line_x0) * g_ui.line_frac);
 
 			if (fill_w > line_h)
 			{
@@ -1023,19 +1271,7 @@ VOID _ui_main_paint (
 	if (gp)
 		g_ui.gp.fn_DeleteGraphics (gp);
 
-	DeleteObject (f_card_title);
-	DeleteObject (f_pct);
-	DeleteObject (f_sub);
-	DeleteObject (f_sec);
-	DeleteObject (f_hint);
-	DeleteObject (f_cb);
-	DeleteObject (f_btn);
-
 	BitBlt (hdc_out, 0, 0, w, h, hdc, 0, 0, SRCCOPY);
-
-	SelectObject (hdc, old_bmp);
-	DeleteObject (hbmp);
-	DeleteDC (hdc);
 }
 
 VOID _ui_main_mousemove (
@@ -1113,6 +1349,8 @@ BOOLEAN _ui_main_lbuttondown (
 	{
 		KillTimer (hwnd_main, UI_STATUS_TIMER_ID);
 		g_ui.clean_state = UI_CLEAN_BUSY;
+		g_ui.line_frac = 0.0f;
+		g_ui.done_fade = 1.0f;
 		InvalidateRect (hwnd_main, &g_ui.clean_btn_rect, FALSE);
 		UpdateWindow (hwnd_main);
 
@@ -1176,7 +1414,6 @@ static VOID _ui_draw_squircle_bg (
 	HGDIOBJ prev_brush, prev_pen;
 	COLORREF prev_clr;
 	INT w = rect->right - rect->left;
-	INT h = rect->bottom - rect->top;
 	INT r = UI_MAX (4, w / 4);
 
 	prev_brush = SelectObject (hdc, GetStockObject (DC_BRUSH));
@@ -1380,6 +1617,34 @@ VOID _ui_uninit (
 	VOID
 )
 {
+	if (g_ui.mem_dc)
+	{
+		SelectObject (g_ui.mem_dc, g_ui.mem_old_bmp);
+		DeleteObject (g_ui.mem_bmp);
+		DeleteDC (g_ui.mem_dc);
+
+		g_ui.mem_dc = NULL;
+		g_ui.mem_bmp = NULL;
+		g_ui.mem_old_bmp = NULL;
+	}
+
+	DeleteObject (g_ui.f_card_title);
+	DeleteObject (g_ui.f_pct);
+	DeleteObject (g_ui.f_sub);
+	DeleteObject (g_ui.f_sec);
+	DeleteObject (g_ui.f_hint);
+	DeleteObject (g_ui.f_cb);
+	DeleteObject (g_ui.f_btn);
+
+	g_ui.f_card_title = NULL;
+	g_ui.f_pct = NULL;
+	g_ui.f_sub = NULL;
+	g_ui.f_sec = NULL;
+	g_ui.f_hint = NULL;
+	g_ui.f_cb = NULL;
+	g_ui.f_btn = NULL;
+	g_ui.font_dpi = 0;
+
 	if (g_ui.gp.ready && g_ui.gp.fn_Shutdown)
 	{
 		g_ui.gp.fn_Shutdown (g_ui.gp.token);
@@ -1393,15 +1658,35 @@ VOID _ui_uninit (
 	}
 }
 
+// Copy the latest metrics into the state; repaint only when something
+// visible actually changed (the 1s timer would otherwise repaint forever).
 VOID _ui_update_metrics (
 	_In_ HWND hwnd_main,
 	_In_ PR_MEMORY_INFO mem_info,
 	_In_ ULONG cpu_percent
 )
 {
+	BOOLEAN changed;
+
+	changed = !g_ui.last_valid ||
+		g_ui.last_cpu != cpu_percent ||
+		g_ui.last_info.physical_memory.percent != mem_info->physical_memory.percent ||
+		g_ui.last_info.physical_memory.used_bytes != mem_info->physical_memory.used_bytes ||
+		g_ui.last_info.physical_memory.free_bytes != mem_info->physical_memory.free_bytes ||
+		g_ui.last_info.physical_memory.total_bytes != mem_info->physical_memory.total_bytes ||
+		g_ui.last_info.page_file.percent != mem_info->page_file.percent ||
+		g_ui.last_info.page_file.used_bytes != mem_info->page_file.used_bytes ||
+		g_ui.last_info.page_file.free_bytes != mem_info->page_file.free_bytes ||
+		g_ui.last_info.page_file.total_bytes != mem_info->page_file.total_bytes ||
+		g_ui.last_mask != _r_config_getulong (L"ReductMask2", REDUCT_MASK_DEFAULT);
+
 	g_ui.mem_info = *mem_info;
 	g_ui.cpu_percent = cpu_percent;
+	g_ui.last_info = *mem_info;
+	g_ui.last_cpu = cpu_percent;
+	g_ui.last_mask = _r_config_getulong (L"ReductMask2", REDUCT_MASK_DEFAULT);
+	g_ui.last_valid = TRUE;
 
-	if (hwnd_main && IsWindowVisible (hwnd_main))
+	if (changed && hwnd_main && IsWindowVisible (hwnd_main))
 		InvalidateRect (hwnd_main, NULL, FALSE);
 }
