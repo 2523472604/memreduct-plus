@@ -1628,6 +1628,74 @@ VOID _ui_release_cache (
 	}
 }
 
+// the dark theme of the routine library paints the window border with
+// WND_BORDER_CLR (RGB (0x90, 0x10, 0x20), a dark red) through
+// DwmSetWindowAttribute; override it with our own shade so the window edge
+// matches the dark cards instead of glowing red
+#define UI_DWMWA_BORDER_COLOR 34
+#define UI_DWMWA_COLOR_DEFAULT 0xFFFFFFFFUL
+
+typedef HRESULT (WINAPI *UI_PFN_DWM_SET_WINDOW_ATTRIBUTE) (HWND, DWORD, LPCVOID, DWORD);
+
+static UI_PFN_DWM_SET_WINDOW_ATTRIBUTE _ui_get_dwm_setter (
+	VOID
+)
+{
+	static UI_PFN_DWM_SET_WINDOW_ATTRIBUTE pfn = NULL;
+	static BOOLEAN is_loaded = FALSE;
+
+	if (!is_loaded)
+	{
+		HMODULE hmod = LoadLibraryW (L"dwmapi.dll");
+
+		if (hmod)
+			pfn = (UI_PFN_DWM_SET_WINDOW_ATTRIBUTE) GetProcAddress (hmod, "DwmSetWindowAttribute");
+
+		is_loaded = TRUE;
+	}
+
+	return pfn;
+}
+
+static VOID _ui_apply_window_border (
+	_In_ HWND hwnd
+)
+{
+	UI_PFN_DWM_SET_WINDOW_ATTRIBUTE pfn = _ui_get_dwm_setter ();
+	COLORREF clr;
+
+	if (!pfn || !IsWindow (hwnd))
+		return;
+
+	clr = _r_theme_isenabled () ? RGB (0x32, 0x37, 0x44) : UI_DWMWA_COLOR_DEFAULT;
+
+	pfn (hwnd, UI_DWMWA_BORDER_COLOR, &clr, sizeof (clr));
+}
+
+static BOOL CALLBACK _ui_fix_borders_proc (
+	_In_ HWND hwnd,
+	_In_ LPARAM lparam
+)
+{
+	ULONG pid = 0;
+
+	(void) lparam;
+
+	GetWindowThreadProcessId (hwnd, &pid);
+
+	if (pid == GetCurrentProcessId () && IsWindowVisible (hwnd))
+		_ui_apply_window_border (hwnd);
+
+	return TRUE;
+}
+
+VOID _ui_fix_borders (
+	VOID
+)
+{
+	EnumWindows (&_ui_fix_borders_proc, 0);
+}
+
 VOID _ui_uninit (
 	VOID
 )

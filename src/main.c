@@ -834,6 +834,8 @@ INT_PTR CALLBACK SettingsProc (
 
 			dialog_id = (INT)wparam;
 
+			_ui_fix_borders ();
+
 			switch (dialog_id)
 			{
 				case IDD_SETTINGS_GENERAL:
@@ -1838,6 +1840,7 @@ INT_PTR CALLBACK DlgProc (
 
 			_app_initialize (hwnd);
 			_ui_init (hwnd);
+			_ui_fix_borders ();
 
 			SetTimer (hwnd, UID, TIMER, &_app_timercallback);
 
@@ -2459,6 +2462,7 @@ INT_PTR CALLBACK DlgProc (
 
 					_r_theme_enable (hwnd, is_enabled);
 					_r_menu_checkitem (GetMenu (hwnd), ctrl_id, 0, MF_BYCOMMAND, is_enabled);
+					_ui_fix_borders ();
 
 					InvalidateRect (hwnd, NULL, FALSE);
 

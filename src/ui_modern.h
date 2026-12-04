@@ -21,6 +21,12 @@ VOID _ui_release_cache (
 	VOID
 );
 
+// Repaint the window border of every visible window of this process with a
+// shade that matches the dark cards (the routine dark theme uses a dark red)
+VOID _ui_fix_borders (
+	VOID
+);
+
 // Lightweight CPU sampler (GetSystemTimes)
 ULONG _ui_update_cpu (
 	VOID
