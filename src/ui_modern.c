@@ -49,6 +49,7 @@ typedef GpStatus (WINAPI *PFN_GdipDrawLine)(GpGraphics*, GpPen*, FLOAT, FLOAT, F
 typedef GpStatus (WINAPI *PFN_GdipCreatePath)(INT, GpPath**);
 typedef GpStatus (WINAPI *PFN_GdipDeletePath)(GpPath*);
 typedef GpStatus (WINAPI *PFN_GdipAddPathArc)(GpPath*, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT);
+typedef GpStatus (WINAPI *PFN_GdipAddPathLine)(GpPath*, FLOAT, FLOAT, FLOAT, FLOAT);
 typedef GpStatus (WINAPI *PFN_GdipClosePathFigure)(GpPath*);
 typedef GpStatus (WINAPI *PFN_GdipFillPath)(GpGraphics*, PVOID, GpPath*);
 typedef GpStatus (WINAPI *PFN_GdipDrawPath)(GpGraphics*, GpPen*, GpPath*);
@@ -76,6 +77,7 @@ typedef struct _GP_API
 	PFN_GdipCreatePath fn_CreatePath;
 	PFN_GdipDeletePath fn_DeletePath;
 	PFN_GdipAddPathArc fn_AddPathArc;
+	PFN_GdipAddPathLine fn_AddPathLine;
 	PFN_GdipClosePathFigure fn_ClosePathFigure;
 	PFN_GdipFillPath fn_FillPath;
 	PFN_GdipDrawPath fn_DrawPath;
@@ -151,6 +153,7 @@ typedef struct _UI_STATE
 	ULONG clean_stage_total;
 	FLOAT line_frac;		// currently displayed progress (animated)
 	FLOAT done_fade;		// busy -> done color fade (0..1)
+	ULONG anim_tick;		// frame counter for the rocket exhaust flicker
 
 	// Cached GDI resources (recreated only on size / dpi change)
 	HDC mem_dc;
@@ -289,11 +292,12 @@ static VOID _ui_gp_init (
 	g_ui.gp.fn_CreatePath = (PFN_GdipCreatePath)GetProcAddress (g_ui.gp.hmod, "GdipCreatePath");
 	g_ui.gp.fn_DeletePath = (PFN_GdipDeletePath)GetProcAddress (g_ui.gp.hmod, "GdipDeletePath");
 	g_ui.gp.fn_AddPathArc = (PFN_GdipAddPathArc)GetProcAddress (g_ui.gp.hmod, "GdipAddPathArc");
+	g_ui.gp.fn_AddPathLine = (PFN_GdipAddPathLine)GetProcAddress (g_ui.gp.hmod, "GdipAddPathLine");
 	g_ui.gp.fn_ClosePathFigure = (PFN_GdipClosePathFigure)GetProcAddress (g_ui.gp.hmod, "GdipClosePathFigure");
 	g_ui.gp.fn_FillPath = (PFN_GdipFillPath)GetProcAddress (g_ui.gp.hmod, "GdipFillPath");
 	g_ui.gp.fn_DrawPath = (PFN_GdipDrawPath)GetProcAddress (g_ui.gp.hmod, "GdipDrawPath");
 
-	if (!g_ui.gp.fn_Startup || !g_ui.gp.fn_CreateFromHDC || !g_ui.gp.fn_DrawArc || !g_ui.gp.fn_CreatePath)
+	if (!g_ui.gp.fn_Startup || !g_ui.gp.fn_CreateFromHDC || !g_ui.gp.fn_DrawArc || !g_ui.gp.fn_CreatePath || !g_ui.gp.fn_FillPath)
 		return;
 
 	input.GdiplusVersion = 1;
@@ -358,6 +362,162 @@ static VOID _ui_gp_round_rect (
 	}
 
 	g_ui.gp.fn_DeletePath (path);
+}
+
+// Rotate one point around (ox, oy); used to tilt the rocket so it reads as
+// "boosting forward" instead of a flat arrow head.
+static VOID _ui_gp_rotate (
+	_In_ FLOAT ox,
+	_In_ FLOAT oy,
+	_In_ FLOAT ca,
+	_In_ FLOAT sa,
+	_Inout_ FLOAT* px,
+	_Inout_ FLOAT* py
+)
+{
+	FLOAT dx = *px - ox;
+	FLOAT dy = *py - oy;
+
+	*px = ox + dx * ca - dy * sa;
+	*py = oy + dx * sa + dy * ca;
+}
+
+// Fill a closed polygon (optionally stroked) built from a rotated point ring.
+static VOID _ui_gp_poly (
+	_In_ GpGraphics* graphics,
+	_In_ FLOAT ox,
+	_In_ FLOAT oy,
+	_In_ FLOAT ca,
+	_In_ FLOAT sa,
+	_Inout_ FLOAT* px,
+	_Inout_ FLOAT* py,
+	_In_ INT count,
+	_In_ GpARGB fill_argb,
+	_In_ GpARGB edge_argb,
+	_In_ FLOAT edge_w
+)
+{
+	GpPath* path = NULL;
+	GpSolidFill* brush = NULL;
+	GpPen* pen = NULL;
+	INT i;
+
+	if (!graphics || count < 3 || !g_ui.gp.fn_CreatePath || !g_ui.gp.fn_AddPathLine || !g_ui.gp.fn_FillPath)
+		return;
+
+	for (i = 0; i < count; i++)
+		_ui_gp_rotate (ox, oy, ca, sa, &px[i], &py[i]);
+
+	if (g_ui.gp.fn_CreatePath (GP_FILLMODE_ALTERNATE, &path) != GP_OK || !path)
+		return;
+
+	for (i = 0; i < count - 1; i++)
+		g_ui.gp.fn_AddPathLine (path, px[i], py[i], px[i + 1], py[i + 1]);
+
+	g_ui.gp.fn_AddPathLine (path, px[count - 1], py[count - 1], px[0], py[0]);
+	g_ui.gp.fn_ClosePathFigure (path);
+
+	if ((fill_argb >> 24) > 0 && g_ui.gp.fn_CreateSolidFill (fill_argb, &brush) == GP_OK && brush)
+	{
+		g_ui.gp.fn_FillPath (graphics, brush, path);
+		g_ui.gp.fn_DeleteBrush (brush);
+	}
+
+	if ((edge_argb >> 24) > 0 && edge_w > 0.0f && g_ui.gp.fn_CreatePen1 && g_ui.gp.fn_DrawPath)
+	{
+		if (g_ui.gp.fn_CreatePen1 (edge_argb, edge_w, GP_UNIT_PIXEL, &pen) == GP_OK && pen)
+		{
+			g_ui.gp.fn_DrawPath (graphics, pen, path);
+			g_ui.gp.fn_DeletePen (pen);
+		}
+	}
+
+	g_ui.gp.fn_DeletePath (path);
+}
+
+// A small rocket riding the head of the progress line: the white trail behind it
+// is the launch path, the flickering cone is the exhaust, the tilted silhouette
+// with fins and a porthole is the rocket. Pure GDI+ geometry, no assets.
+#define UI_ROCKET_CA 0.9703f	// cos(14 deg)
+#define UI_ROCKET_SA (-0.2419f)	// sin(-14 deg) -> the nose tilts up
+
+static VOID _ui_gp_rocket (
+	_In_ GpGraphics* graphics,
+	_In_ FLOAT head_x,
+	_In_ FLOAT cy,
+	_In_ INT dpi,
+	_In_ ULONG tick,
+	_In_ GpARGB body_argb,
+	_In_ GpARGB edge_argb,
+	_In_ GpARGB window_argb
+)
+{
+	FLOAT half_h = (FLOAT)_r_dc_getdpi (10, dpi) * 0.5f;
+	FLOAT nose = (FLOAT)_r_dc_getdpi (8, dpi);
+	FLOAT tail = (FLOAT)_r_dc_getdpi (14, dpi);
+	FLOAT flame = (FLOAT)_r_dc_getdpi (7, dpi) + (FLOAT)_r_dc_getdpi (3, dpi) * (FLOAT)(tick % 3);
+	FLOAT tail_x = head_x - tail;
+	FLOAT win_r = (FLOAT)_r_dc_getdpi (2, dpi) * 0.75f;
+	FLOAT win_cx, win_cy;
+	FLOAT px[5], py[5];
+
+	if (!graphics || !g_ui.gp.fn_CreatePath || !g_ui.gp.fn_AddPathLine || !g_ui.gp.fn_FillPath)
+		return;
+
+	// 1. exhaust: outer orange cone, then a shorter amber core
+	px[0] = tail_x; py[0] = cy - half_h * 0.55f;
+	px[1] = tail_x - flame; py[1] = cy;
+	px[2] = tail_x; py[2] = cy + half_h * 0.55f;
+	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, _ui_argb (205, RGB (0xFF, 0xA0, 0x3C)), 0, 0.0f);
+
+	px[0] = tail_x; py[0] = cy - half_h * 0.30f;
+	px[1] = tail_x - flame * 0.55f; py[1] = cy;
+	px[2] = tail_x; py[2] = cy + half_h * 0.30f;
+	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, _ui_argb (240, RGB (0xFF, 0xD9, 0x7A)), 0, 0.0f);
+
+	// 2. fins
+	px[0] = tail_x + half_h * 0.5f; py[0] = cy - half_h * 0.5f;
+	px[1] = tail_x - half_h * 1.0f; py[1] = cy - half_h * 1.45f;
+	px[2] = tail_x - half_h * 0.1f; py[2] = cy - half_h * 0.15f;
+	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, body_argb, edge_argb, 1.0f);
+
+	px[0] = tail_x + half_h * 0.5f; py[0] = cy + half_h * 0.5f;
+	px[1] = tail_x - half_h * 1.0f; py[1] = cy + half_h * 1.45f;
+	px[2] = tail_x - half_h * 0.1f; py[2] = cy + half_h * 0.15f;
+	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, body_argb, edge_argb, 1.0f);
+
+	// 3. body
+	px[0] = head_x; py[0] = cy;
+	px[1] = head_x - nose; py[1] = cy - half_h;
+	px[2] = tail_x; py[2] = cy - half_h * 0.70f;
+	px[3] = tail_x; py[3] = cy + half_h * 0.70f;
+	px[4] = head_x - nose; py[4] = cy + half_h;
+	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 5, body_argb, edge_argb, 1.0f);
+
+	// 4. porthole, punched out of the body
+	if (win_r > 0.5f && g_ui.gp.fn_AddPathArc)
+	{
+		GpPath* win_path = NULL;
+		GpSolidFill* win_brush = NULL;
+
+		win_cx = head_x - nose - (tail - nose) * 0.36f;
+		win_cy = cy;
+		_ui_gp_rotate (tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, &win_cx, &win_cy);
+
+		if (g_ui.gp.fn_CreatePath (GP_FILLMODE_ALTERNATE, &win_path) == GP_OK && win_path)
+		{
+			g_ui.gp.fn_AddPathArc (win_path, win_cx - win_r, win_cy - win_r, win_r * 2.0f, win_r * 2.0f, 0.0f, 360.0f);
+			g_ui.gp.fn_ClosePathFigure (win_path);
+
+			if (g_ui.gp.fn_CreateSolidFill (window_argb, &win_brush) == GP_OK && win_brush)
+			{
+				g_ui.gp.fn_FillPath (graphics, win_brush, win_path);
+				g_ui.gp.fn_DeleteBrush (win_brush);
+			}
+
+			g_ui.gp.fn_DeletePath (win_path);
+		}
+	}
 }
 
 static VOID _ui_gp_ring (
@@ -707,6 +867,7 @@ static VOID _ui_anim_to (
 		ease = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
 
 		g_ui.line_frac = from + (target - from) * ease;
+		g_ui.anim_tick++;	// makes the exhaust flicker between frames
 
 		_ui_invalidate_button (hwnd_main);
 		UpdateWindow (hwnd_main);
@@ -1273,6 +1434,21 @@ VOID _ui_main_paint (
 					_ui_argb (255, clr_line_fg),
 					0,
 					0.0f
+				);
+			}
+
+			// the little rocket sits at the head of the trail and leads the way
+			if (g_ui.clean_stage_total > 0)
+			{
+				_ui_gp_rocket (
+					gp,
+					(FLOAT)line_x0 + (FLOAT)fill_w + (FLOAT)_r_dc_getdpi (7, dpi),
+					(FLOAT)line_y + (FLOAT)line_h * 0.5f,
+					dpi,
+					g_ui.anim_tick,
+					_ui_argb (255, RGB (0xFF, 0xFF, 0xFF)),
+					_ui_argb (255, clr_btn),
+					_ui_argb (255, clr_btn)
 				);
 			}
 		}
