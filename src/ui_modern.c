@@ -438,8 +438,8 @@ static VOID _ui_gp_poly (
 // A small rocket riding the head of the progress line: the white trail behind it
 // is the launch path, the flickering cone is the exhaust, the tilted silhouette
 // with fins and a porthole is the rocket. Pure GDI+ geometry, no assets.
-#define UI_ROCKET_CA 0.9703f	// cos(14 deg)
-#define UI_ROCKET_SA (-0.2419f)	// sin(-14 deg) -> the nose tilts up
+#define UI_ROCKET_CA 0.7660f	// cos(40 deg)
+#define UI_ROCKET_SA (-0.6428f)	// sin(-40 deg) -> the nose tilts up
 
 static VOID _ui_gp_rocket (
 	_In_ GpGraphics* graphics,
@@ -452,12 +452,12 @@ static VOID _ui_gp_rocket (
 	_In_ GpARGB window_argb
 )
 {
-	FLOAT half_h = (FLOAT)_r_dc_getdpi (10, dpi) * 0.5f;
-	FLOAT nose = (FLOAT)_r_dc_getdpi (8, dpi);
-	FLOAT tail = (FLOAT)_r_dc_getdpi (14, dpi);
-	FLOAT flame = (FLOAT)_r_dc_getdpi (7, dpi) + (FLOAT)_r_dc_getdpi (3, dpi) * (FLOAT)(tick % 3);
+	FLOAT half_h = (FLOAT)_r_dc_getdpi (7, dpi) * 0.5f;
+	FLOAT nose = (FLOAT)_r_dc_getdpi (4, dpi);
+	FLOAT tail = (FLOAT)_r_dc_getdpi (16, dpi);
+	FLOAT flame = (FLOAT)_r_dc_getdpi (8, dpi) + (FLOAT)_r_dc_getdpi (3, dpi) * (FLOAT)(tick % 3);
 	FLOAT tail_x = head_x - tail;
-	FLOAT win_r = (FLOAT)_r_dc_getdpi (2, dpi) * 0.75f;
+	FLOAT win_r = (FLOAT)_r_dc_getdpi (6, dpi) / 5.0f;
 	FLOAT win_cx, win_cy;
 	FLOAT px[5], py[5];
 
@@ -465,33 +465,33 @@ static VOID _ui_gp_rocket (
 		return;
 
 	// 1. exhaust: outer orange cone, then a shorter amber core
-	px[0] = tail_x; py[0] = cy - half_h * 0.55f;
+	px[0] = tail_x; py[0] = cy - half_h * 0.50f;
 	px[1] = tail_x - flame; py[1] = cy;
-	px[2] = tail_x; py[2] = cy + half_h * 0.55f;
-	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, _ui_argb (205, RGB (0xFF, 0xA0, 0x3C)), 0, 0.0f);
+	px[2] = tail_x; py[2] = cy + half_h * 0.50f;
+	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, _ui_argb (220, RGB (0xFF, 0x96, 0x2D)), 0, 0.0f);
 
-	px[0] = tail_x; py[0] = cy - half_h * 0.30f;
-	px[1] = tail_x - flame * 0.55f; py[1] = cy;
-	px[2] = tail_x; py[2] = cy + half_h * 0.30f;
-	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, _ui_argb (240, RGB (0xFF, 0xD9, 0x7A)), 0, 0.0f);
+	px[0] = tail_x; py[0] = cy - half_h * 0.26f;
+	px[1] = tail_x - flame * 0.52f; py[1] = cy;
+	px[2] = tail_x; py[2] = cy + half_h * 0.26f;
+	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, _ui_argb (245, RGB (0xFF, 0xE0, 0x8C)), 0, 0.0f);
 
-	// 2. fins
-	px[0] = tail_x + half_h * 0.5f; py[0] = cy - half_h * 0.5f;
-	px[1] = tail_x - half_h * 1.0f; py[1] = cy - half_h * 1.45f;
+	// 2. fins, kept behind the body so their outline never crosses it
+	px[0] = tail_x + half_h * 0.2f; py[0] = cy - half_h * 0.75f;
+	px[1] = tail_x - half_h * 2.0f; py[1] = cy - half_h * 2.2f;
 	px[2] = tail_x - half_h * 0.1f; py[2] = cy - half_h * 0.15f;
 	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, body_argb, edge_argb, 1.0f);
 
-	px[0] = tail_x + half_h * 0.5f; py[0] = cy + half_h * 0.5f;
-	px[1] = tail_x - half_h * 1.0f; py[1] = cy + half_h * 1.45f;
+	px[0] = tail_x + half_h * 0.2f; py[0] = cy + half_h * 0.75f;
+	px[1] = tail_x - half_h * 2.0f; py[1] = cy + half_h * 2.2f;
 	px[2] = tail_x - half_h * 0.1f; py[2] = cy + half_h * 0.15f;
 	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, body_argb, edge_argb, 1.0f);
 
-	// 3. body
+	// 3. body: narrow pointed silhouette
 	px[0] = head_x; py[0] = cy;
-	px[1] = head_x - nose; py[1] = cy - half_h;
-	px[2] = tail_x; py[2] = cy - half_h * 0.70f;
-	px[3] = tail_x; py[3] = cy + half_h * 0.70f;
-	px[4] = head_x - nose; py[4] = cy + half_h;
+	px[1] = head_x - nose; py[1] = cy - half_h * 0.75f;
+	px[2] = tail_x; py[2] = cy - half_h;
+	px[3] = tail_x; py[3] = cy + half_h;
+	px[4] = head_x - nose; py[4] = cy + half_h * 0.75f;
 	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 5, body_argb, edge_argb, 1.0f);
 
 	// 4. porthole, punched out of the body
@@ -500,7 +500,7 @@ static VOID _ui_gp_rocket (
 		GpPath* win_path = NULL;
 		GpSolidFill* win_brush = NULL;
 
-		win_cx = head_x - nose - (tail - nose) * 0.36f;
+		win_cx = tail_x + (tail - nose) * 0.55f;
 		win_cy = cy;
 		_ui_gp_rotate (tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, &win_cx, &win_cy);
 
@@ -1390,21 +1390,6 @@ VOID _ui_main_paint (
 		// keep the caption above the thin progress line
 		r_txt.bottom = line_y - _r_dc_getdpi (2, dpi);
 
-		_ui_draw_text (hdc, f_btn, RGB (0xFF, 0xFF, 0xFF), btn_label, &r_txt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-		// stage counter (e.g. 3/7), right aligned on the caption row
-		if (g_ui.clean_stage_total > 0)
-		{
-			WCHAR stg[24];
-			RECT r_stg = r_txt;
-
-			r_stg.left = r_stg.right - _r_dc_getdpi (64, dpi);
-			r_stg.right -= _r_dc_getdpi (16, dpi);
-
-			_r_str_printf (stg, RTL_NUMBER_OF (stg), L"%lu/%lu", g_ui.clean_stage, g_ui.clean_stage_total);
-			_ui_draw_text (hdc, f_sub, _ui_blend (RGB (0xFF, 0xFF, 0xFF), clr_btn, 0.74f), stg, &r_stg, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-		}
-
 		if (gp && line_x1 > line_x0)
 		{
 
@@ -1451,6 +1436,21 @@ VOID _ui_main_paint (
 					_ui_argb (255, clr_btn)
 				);
 			}
+		}
+
+		// caption and stage counter are drawn last so the rocket never covers them
+		_ui_draw_text (hdc, f_btn, RGB (0xFF, 0xFF, 0xFF), btn_label, &r_txt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+		if (g_ui.clean_stage_total > 0)
+		{
+			WCHAR stg[24];
+			RECT r_stg = r_txt;
+
+			r_stg.left = r_stg.right - _r_dc_getdpi (64, dpi);
+			r_stg.right -= _r_dc_getdpi (16, dpi);
+
+			_r_str_printf (stg, RTL_NUMBER_OF (stg), L"%lu/%lu", g_ui.clean_stage, g_ui.clean_stage_total);
+			_ui_draw_text (hdc, f_sub, _ui_blend (RGB (0xFF, 0xFF, 0xFF), clr_btn, 0.74f), stg, &r_stg, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 		}
 	}
 	else
