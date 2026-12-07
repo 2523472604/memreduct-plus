@@ -122,7 +122,7 @@ Copy-Item 'D:\Project\memreduct\dist\memreduct-plus-x64-portable\memreduct.exe' 
 ## 6. 当前状态与待办
 - `main` 与 `origin/main` 同步（HEAD = `0ff3a15`），已发版 **`v3.5.1-plus.1`**（Release 附件 `memreduct-plus-x64.zip` + `SHA256SUMS.txt`）。
 - 用户实际使用的程序目录：**`D:\MemReductPlus\`**（便携模式，`memreduct.ini` 与 exe 同目录；`memreduct-old.exe` 是上一版备份，可删）。**改完代码要同步更新的就是这里**，不是 `dist`。
-- 已落地：三环主界面、清理进度线（120ms easeOutCubic + 160ms 蓝绿渐变）、进度线头部的「小火箭」（14° 上仰、双尾翼、蓝色舷窗、橙色尾焰按帧闪烁、机身用按钮底色描边以压住白色尾迹）、键盘 `Space`/`Enter`、右下角齿轮设置入口、危险态按钮变色、双行托盘图标（无分隔线）、4 行原生托盘提示、暗红窗口边框修正、绘制资源缓存与托盘静置释放。
+- 已落地：三环主界面、清理进度线（120ms easeOutCubic + 160ms 蓝绿渐变）、进度线头部的「小火箭」（40° 上仰、机身 7dpi 高 × 16dpi 长、双尾翼藏在机身之后、1.2dpi 小舷窗、两段橙/琥珀尾焰按 `anim_tick % 3` 闪烁、机身用按钮底色 1px 描边以压住白色尾迹；文字与阶段计数最后绘制，火箭从标签下方穿过）、键盘 `Space`/`Enter`、右下角齿轮设置入口、危险态按钮变色、双行托盘图标（无分隔线）、4 行原生托盘提示、暗红窗口边框修正、绘制资源缓存与托盘静置释放。
 - 待办 / 可选项：
   1. README 仍缺真实截图（应用需管理员权限启动，助手无法自行截屏）。拿到截图后放 `docs\screenshot-main.png` 并在 README 引用。
   2. 代码签名（未签名导致 SmartScreen 提示，需要证书，暂无）。
