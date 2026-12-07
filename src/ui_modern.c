@@ -23,6 +23,7 @@ typedef VOID GpPath;
 #define GP_SMOOTHING_ANTIALIAS 4
 #define GP_LINECAP_ROUND 2
 #define GP_FILLMODE_ALTERNATE 0
+#define GP_COMBINEMODE_REPLACE 0
 
 typedef struct _GP_STARTUP_INPUT
 {
@@ -45,6 +46,7 @@ typedef GpStatus (WINAPI *PFN_GdipCreateSolidFill)(GpARGB, GpSolidFill**);
 typedef GpStatus (WINAPI *PFN_GdipDeleteBrush)(PVOID);
 typedef GpStatus (WINAPI *PFN_GdipDrawArc)(GpGraphics*, GpPen*, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT);
 typedef GpStatus (WINAPI *PFN_GdipDrawEllipse)(GpGraphics*, GpPen*, FLOAT, FLOAT, FLOAT, FLOAT);
+typedef GpStatus (WINAPI *PFN_GdipFillEllipse)(GpGraphics*, PVOID, FLOAT, FLOAT, FLOAT, FLOAT);
 typedef GpStatus (WINAPI *PFN_GdipDrawLine)(GpGraphics*, GpPen*, FLOAT, FLOAT, FLOAT, FLOAT);
 typedef GpStatus (WINAPI *PFN_GdipCreatePath)(INT, GpPath**);
 typedef GpStatus (WINAPI *PFN_GdipDeletePath)(GpPath*);
@@ -53,6 +55,8 @@ typedef GpStatus (WINAPI *PFN_GdipAddPathLine)(GpPath*, FLOAT, FLOAT, FLOAT, FLO
 typedef GpStatus (WINAPI *PFN_GdipClosePathFigure)(GpPath*);
 typedef GpStatus (WINAPI *PFN_GdipFillPath)(GpGraphics*, PVOID, GpPath*);
 typedef GpStatus (WINAPI *PFN_GdipDrawPath)(GpGraphics*, GpPen*, GpPath*);
+typedef GpStatus (WINAPI *PFN_GdipSetClipPath)(GpGraphics*, GpPath*, INT);
+typedef GpStatus (WINAPI *PFN_GdipResetClip)(GpGraphics*);
 
 typedef struct _GP_API
 {
@@ -73,6 +77,7 @@ typedef struct _GP_API
 	PFN_GdipDeleteBrush fn_DeleteBrush;
 	PFN_GdipDrawArc fn_DrawArc;
 	PFN_GdipDrawEllipse fn_DrawEllipse;
+	PFN_GdipFillEllipse fn_FillEllipse;
 	PFN_GdipDrawLine fn_DrawLine;
 	PFN_GdipCreatePath fn_CreatePath;
 	PFN_GdipDeletePath fn_DeletePath;
@@ -81,6 +86,8 @@ typedef struct _GP_API
 	PFN_GdipClosePathFigure fn_ClosePathFigure;
 	PFN_GdipFillPath fn_FillPath;
 	PFN_GdipDrawPath fn_DrawPath;
+	PFN_GdipSetClipPath fn_SetClipPath;
+	PFN_GdipResetClip fn_ResetClip;
 } GP_API;
 
 // ---------------------------------------------------------------------------
@@ -89,10 +96,11 @@ typedef struct _GP_API
 
 #define UI_REGION_COUNT 7
 
-// Progress line animation
-#define UI_ANIM_MS       120	// duration of one stage advance
-#define UI_ANIM_FADE_MS  160	// busy -> done color fade
-#define UI_ANIM_FRAME_MS 10
+// Progress & rocket boost animation timings
+#define UI_ANIM_MS        110	// duration of one stage advance
+#define UI_ANIM_LAUNCH_MS 230	// final afterburner sprint off the right edge
+#define UI_ANIM_FADE_MS   220	// busy -> done emerald sweep & shimmer
+#define UI_ANIM_FRAME_MS  10
 
 typedef struct _UI_REGION_ITEM
 {
@@ -151,9 +159,11 @@ typedef struct _UI_STATE
 	WCHAR clean_status_text[64];
 	ULONG clean_stage;
 	ULONG clean_stage_total;
-	FLOAT line_frac;		// currently displayed progress (animated)
+	FLOAT line_frac;		// currently displayed progress (0..1 stages, >1 turbo launch-off)
 	FLOAT done_fade;		// busy -> done color fade (0..1)
-	ULONG anim_tick;		// frame counter for the rocket exhaust flicker
+	FLOAT rocket_boost;		// instantaneous thrust intensity (drives flame, glow & speed lines)
+	BOOLEAN rocket_launching;	// TRUE during final afterburner sprint off the right edge
+	ULONG anim_tick;		// frame counter for flame pulse, sparks & wind streaks
 
 	// Cached GDI resources (recreated only on size / dpi change)
 	HDC mem_dc;
@@ -288,6 +298,7 @@ static VOID _ui_gp_init (
 	g_ui.gp.fn_DeleteBrush = (PFN_GdipDeleteBrush)GetProcAddress (g_ui.gp.hmod, "GdipDeleteBrush");
 	g_ui.gp.fn_DrawArc = (PFN_GdipDrawArc)GetProcAddress (g_ui.gp.hmod, "GdipDrawArc");
 	g_ui.gp.fn_DrawEllipse = (PFN_GdipDrawEllipse)GetProcAddress (g_ui.gp.hmod, "GdipDrawEllipse");
+	g_ui.gp.fn_FillEllipse = (PFN_GdipFillEllipse)GetProcAddress (g_ui.gp.hmod, "GdipFillEllipse");
 	g_ui.gp.fn_DrawLine = (PFN_GdipDrawLine)GetProcAddress (g_ui.gp.hmod, "GdipDrawLine");
 	g_ui.gp.fn_CreatePath = (PFN_GdipCreatePath)GetProcAddress (g_ui.gp.hmod, "GdipCreatePath");
 	g_ui.gp.fn_DeletePath = (PFN_GdipDeletePath)GetProcAddress (g_ui.gp.hmod, "GdipDeletePath");
@@ -296,6 +307,8 @@ static VOID _ui_gp_init (
 	g_ui.gp.fn_ClosePathFigure = (PFN_GdipClosePathFigure)GetProcAddress (g_ui.gp.hmod, "GdipClosePathFigure");
 	g_ui.gp.fn_FillPath = (PFN_GdipFillPath)GetProcAddress (g_ui.gp.hmod, "GdipFillPath");
 	g_ui.gp.fn_DrawPath = (PFN_GdipDrawPath)GetProcAddress (g_ui.gp.hmod, "GdipDrawPath");
+	g_ui.gp.fn_SetClipPath = (PFN_GdipSetClipPath)GetProcAddress (g_ui.gp.hmod, "GdipSetClipPath");
+	g_ui.gp.fn_ResetClip = (PFN_GdipResetClip)GetProcAddress (g_ui.gp.hmod, "GdipResetClip");
 
 	if (!g_ui.gp.fn_Startup || !g_ui.gp.fn_CreateFromHDC || !g_ui.gp.fn_DrawArc || !g_ui.gp.fn_CreatePath || !g_ui.gp.fn_FillPath)
 		return;
@@ -337,11 +350,22 @@ static VOID _ui_gp_round_rect (
 	if (g_ui.gp.fn_CreatePath (GP_FILLMODE_ALTERNATE, &path) != GP_OK || !path)
 		return;
 
-	g_ui.gp.fn_AddPathArc (path, x, y, d, d, 180.0f, 90.0f);
-	g_ui.gp.fn_AddPathArc (path, x + w - d, y, d, d, 270.0f, 90.0f);
-	g_ui.gp.fn_AddPathArc (path, x + w - d, y + h - d, d, d, 0.0f, 90.0f);
-	g_ui.gp.fn_AddPathArc (path, x, y + h - d, d, d, 90.0f, 90.0f);
-	g_ui.gp.fn_ClosePathFigure (path);
+	if (d < 0.5f)
+	{
+		g_ui.gp.fn_AddPathLine (path, x, y, x + w, y);
+		g_ui.gp.fn_AddPathLine (path, x + w, y, x + w, y + h);
+		g_ui.gp.fn_AddPathLine (path, x + w, y + h, x, y + h);
+		g_ui.gp.fn_AddPathLine (path, x, y + h, x, y);
+		g_ui.gp.fn_ClosePathFigure (path);
+	}
+	else
+	{
+		g_ui.gp.fn_AddPathArc (path, x, y, d, d, 180.0f, 90.0f);
+		g_ui.gp.fn_AddPathArc (path, x + w - d, y, d, d, 270.0f, 90.0f);
+		g_ui.gp.fn_AddPathArc (path, x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+		g_ui.gp.fn_AddPathArc (path, x, y + h - d, d, d, 90.0f, 90.0f);
+		g_ui.gp.fn_ClosePathFigure (path);
+	}
 
 	if ((fill_argb >> 24) > 0)
 	{
@@ -364,8 +388,69 @@ static VOID _ui_gp_round_rect (
 	g_ui.gp.fn_DeletePath (path);
 }
 
-// Rotate one point around (ox, oy); used to tilt the rocket so it reads as
-// "boosting forward" instead of a flat arrow head.
+// Clip subsequent GDI+ draws strictly inside a rounded rectangle so the boost
+// sweep, speed streaks, and launching rocket never poke past the button border.
+static BOOLEAN _ui_gp_clip_round_rect (
+	_In_ GpGraphics* graphics,
+	_In_ FLOAT x,
+	_In_ FLOAT y,
+	_In_ FLOAT w,
+	_In_ FLOAT h,
+	_In_ FLOAT radius
+)
+{
+	GpPath* path = NULL;
+	FLOAT d;
+	BOOLEAN ok = FALSE;
+
+	if (!g_ui.gp.ready || !graphics || !g_ui.gp.fn_SetClipPath || !g_ui.gp.fn_ResetClip || w <= 1.0f || h <= 1.0f)
+		return FALSE;
+
+	d = radius * 2.0f;
+
+	if (d > w)
+		d = w;
+
+	if (d > h)
+		d = h;
+
+	if (g_ui.gp.fn_CreatePath (GP_FILLMODE_ALTERNATE, &path) != GP_OK || !path)
+		return FALSE;
+
+	g_ui.gp.fn_AddPathArc (path, x, y, d, d, 180.0f, 90.0f);
+	g_ui.gp.fn_AddPathArc (path, x + w - d, y, d, d, 270.0f, 90.0f);
+	g_ui.gp.fn_AddPathArc (path, x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+	g_ui.gp.fn_AddPathArc (path, x, y + h - d, d, d, 90.0f, 90.0f);
+	g_ui.gp.fn_ClosePathFigure (path);
+
+	if (g_ui.gp.fn_SetClipPath (graphics, path, GP_COMBINEMODE_REPLACE) == GP_OK)
+		ok = TRUE;
+
+	g_ui.gp.fn_DeletePath (path);
+	return ok;
+}
+
+static VOID _ui_gp_fill_circle (
+	_In_ GpGraphics* graphics,
+	_In_ FLOAT cx,
+	_In_ FLOAT cy,
+	_In_ FLOAT r,
+	_In_ GpARGB fill_argb
+)
+{
+	GpSolidFill* brush = NULL;
+
+	if (!graphics || r <= 0.3f || (fill_argb >> 24) == 0 || !g_ui.gp.fn_FillEllipse || !g_ui.gp.fn_CreateSolidFill)
+		return;
+
+	if (g_ui.gp.fn_CreateSolidFill (fill_argb, &brush) == GP_OK && brush)
+	{
+		g_ui.gp.fn_FillEllipse (graphics, brush, cx - r, cy - r, r * 2.0f, r * 2.0f);
+		g_ui.gp.fn_DeleteBrush (brush);
+	}
+}
+
+// Rotate one point around (ox, oy); used for subtle pitch-up during turbo boost.
 static VOID _ui_gp_rotate (
 	_In_ FLOAT ox,
 	_In_ FLOAT oy,
@@ -435,89 +520,117 @@ static VOID _ui_gp_poly (
 	g_ui.gp.fn_DeletePath (path);
 }
 
-// A small rocket riding the head of the progress line: the white trail behind it
-// is the launch path, the flickering cone is the exhaust, the tilted silhouette
-// with fins and a porthole is the rocket. Pure GDI+ geometry, no assets.
-#define UI_ROCKET_CA 0.7660f	// cos(40 deg)
-#define UI_ROCKET_SA (-0.6428f)	// sin(-40 deg) -> the nose tilts up
-
+// Sleek horizontal aerodynamic rocket riding the lower boost rail:
+//   - flies horizontally (0 deg) while cruising so it never clips text or borders,
+//     and pitches up subtly (-4 deg) during the final turbo sprint
+//   - multi-layer plasma exhaust + trailing spark particles scale with boost
+//   - coral-orange swept fins & nose cone + pure white fuselage + cyan porthole
 static VOID _ui_gp_rocket (
 	_In_ GpGraphics* graphics,
-	_In_ FLOAT head_x,
+	_In_ FLOAT nose_x,
 	_In_ FLOAT cy,
 	_In_ INT dpi,
 	_In_ ULONG tick,
-	_In_ GpARGB body_argb,
-	_In_ GpARGB edge_argb,
-	_In_ GpARGB window_argb
+	_In_ FLOAT boost,
+	_In_ BOOLEAN launching,
+	_In_ GpARGB edge_argb
 )
 {
-	FLOAT half_h = (FLOAT)_r_dc_getdpi (7, dpi) * 0.5f;
-	FLOAT nose = (FLOAT)_r_dc_getdpi (4, dpi);
-	FLOAT tail = (FLOAT)_r_dc_getdpi (16, dpi);
-	FLOAT flame = (FLOAT)_r_dc_getdpi (8, dpi) + (FLOAT)_r_dc_getdpi (3, dpi) * (FLOAT)(tick % 3);
-	FLOAT tail_x = head_x - tail;
-	FLOAT win_r = (FLOAT)_r_dc_getdpi (6, dpi) / 5.0f;
-	FLOAT win_cx, win_cy;
-	FLOAT px[5], py[5];
+	static const FLOAT pulse_lut[6] = { 0.84f, 0.96f, 1.08f, 0.94f, 0.80f, 0.90f };
+	FLOAT ca = launching ? 0.9976f : 1.0f;		// cos(-4 deg) on launch, horizontal on cruise
+	FLOAT sa = launching ? -0.0698f : 0.0f;		// sin(-4 deg)
+	FLOAT half_h = (FLOAT)_r_dc_getdpi (32, dpi) * 0.1f;	// ~3.2dp half-height (total fin span ~10.8dp)
+	FLOAT body_len = (FLOAT)_r_dc_getdpi (16, dpi);
+	FLOAT nose_len = (FLOAT)_r_dc_getdpi (45, dpi) * 0.1f;
+	FLOAT nozzle_len = (FLOAT)_r_dc_getdpi (20, dpi) * 0.1f;
+	FLOAT tail_x = nose_x - body_len;
+	FLOAT nozzle_x = tail_x - nozzle_len;
+	FLOAT pulse = pulse_lut[tick % 6];
+	FLOAT flame_len = ((FLOAT)_r_dc_getdpi (11, dpi) + (FLOAT)_r_dc_getdpi (13, dpi) * boost) * pulse;
+	FLOAT ox = tail_x + body_len * 0.45f;
+	FLOAT px[7], py[7];
+	FLOAT win_cx, win_cy, win_r;
+	INT k;
 
 	if (!graphics || !g_ui.gp.fn_CreatePath || !g_ui.gp.fn_AddPathLine || !g_ui.gp.fn_FillPath)
 		return;
 
-	// 1. exhaust: outer orange cone, then a shorter amber core
-	px[0] = tail_x; py[0] = cy - half_h * 0.50f;
-	px[1] = tail_x - flame; py[1] = cy;
-	px[2] = tail_x; py[2] = cy + half_h * 0.50f;
-	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, _ui_argb (220, RGB (0xFF, 0x96, 0x2D)), 0, 0.0f);
-
-	px[0] = tail_x; py[0] = cy - half_h * 0.26f;
-	px[1] = tail_x - flame * 0.52f; py[1] = cy;
-	px[2] = tail_x; py[2] = cy + half_h * 0.26f;
-	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, _ui_argb (245, RGB (0xFF, 0xE0, 0x8C)), 0, 0.0f);
-
-	// 2. fins, kept behind the body so their outline never crosses it
-	px[0] = tail_x + half_h * 0.2f; py[0] = cy - half_h * 0.75f;
-	px[1] = tail_x - half_h * 2.0f; py[1] = cy - half_h * 2.2f;
-	px[2] = tail_x - half_h * 0.1f; py[2] = cy - half_h * 0.15f;
-	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, body_argb, edge_argb, 1.0f);
-
-	px[0] = tail_x + half_h * 0.2f; py[0] = cy + half_h * 0.75f;
-	px[1] = tail_x - half_h * 2.0f; py[1] = cy + half_h * 2.2f;
-	px[2] = tail_x - half_h * 0.1f; py[2] = cy + half_h * 0.15f;
-	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 3, body_argb, edge_argb, 1.0f);
-
-	// 3. body: narrow pointed silhouette
-	px[0] = head_x; py[0] = cy;
-	px[1] = head_x - nose; py[1] = cy - half_h * 0.75f;
-	px[2] = tail_x; py[2] = cy - half_h;
-	px[3] = tail_x; py[3] = cy + half_h;
-	px[4] = head_x - nose; py[4] = cy + half_h * 0.75f;
-	_ui_gp_poly (graphics, tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, px, py, 5, body_argb, edge_argb, 1.0f);
-
-	// 4. porthole, punched out of the body
-	if (win_r > 0.5f && g_ui.gp.fn_AddPathArc)
+	// 1. trailing exhaust sparks (4 small dots streaming backward behind the flame)
+	for (k = 0; k < 4; k++)
 	{
-		GpPath* win_path = NULL;
-		GpSolidFill* win_brush = NULL;
+		ULONG phase = (tick + (ULONG)(k * 3)) % 12;
+		FLOAT dist = flame_len * 0.55f + (FLOAT)phase * ((FLOAT)_r_dc_getdpi (22, dpi) * 0.1f) * (0.7f + boost * 0.5f);
+		FLOAT drift = ((k % 2 == 0) ? -1.0f : 1.0f) * half_h * (0.18f + 0.06f * (FLOAT)(phase % 4));
+		FLOAT sx = nozzle_x - dist;
+		FLOAT sy = cy + drift;
+		FLOAT sr = ((FLOAT)_r_dc_getdpi (16, dpi) * 0.1f) * (1.0f - (FLOAT)phase / 14.0f);
+		BYTE sa_alpha = (BYTE)(195 - (INT)phase * 14);
+		COLORREF s_clr = (k < 2) ? RGB (0xFD, 0xE0, 0x47) : RGB (0x38, 0xBD, 0xF8);
 
-		win_cx = tail_x + (tail - nose) * 0.55f;
-		win_cy = cy;
-		_ui_gp_rotate (tail_x, cy, UI_ROCKET_CA, UI_ROCKET_SA, &win_cx, &win_cy);
-
-		if (g_ui.gp.fn_CreatePath (GP_FILLMODE_ALTERNATE, &win_path) == GP_OK && win_path)
-		{
-			g_ui.gp.fn_AddPathArc (win_path, win_cx - win_r, win_cy - win_r, win_r * 2.0f, win_r * 2.0f, 0.0f, 360.0f);
-			g_ui.gp.fn_ClosePathFigure (win_path);
-
-			if (g_ui.gp.fn_CreateSolidFill (window_argb, &win_brush) == GP_OK && win_brush)
-			{
-				g_ui.gp.fn_FillPath (graphics, win_brush, win_path);
-				g_ui.gp.fn_DeleteBrush (win_brush);
-			}
-
-			g_ui.gp.fn_DeletePath (win_path);
-		}
+		_ui_gp_rotate (ox, cy, ca, sa, &sx, &sy);
+		_ui_gp_fill_circle (graphics, sx, sy, sr, _ui_argb (sa_alpha, s_clr));
 	}
+
+	// 2. three-layer afterburner thruster flame (outer orange glow -> amber -> white-hot core)
+	px[0] = nozzle_x + 0.5f;         py[0] = cy - half_h * 0.68f;
+	px[1] = nozzle_x - flame_len * 0.35f; py[1] = cy - half_h * 0.48f;
+	px[2] = nozzle_x - flame_len;    py[2] = cy;
+	px[3] = nozzle_x - flame_len * 0.35f; py[3] = cy + half_h * 0.48f;
+	px[4] = nozzle_x + 0.5f;         py[4] = cy + half_h * 0.68f;
+	_ui_gp_poly (graphics, ox, cy, ca, sa, px, py, 5, _ui_argb (launching ? 215 : 175, RGB (0xFF, 0x6B, 0x1A)), 0, 0.0f);
+
+	px[0] = nozzle_x + 0.5f;         py[0] = cy - half_h * 0.46f;
+	px[1] = nozzle_x - flame_len * 0.70f; py[1] = cy;
+	px[2] = nozzle_x + 0.5f;         py[2] = cy + half_h * 0.46f;
+	_ui_gp_poly (graphics, ox, cy, ca, sa, px, py, 3, _ui_argb (240, RGB (0xFF, 0xB8, 0x2E)), 0, 0.0f);
+
+	px[0] = nozzle_x + 0.5f;         py[0] = cy - half_h * 0.26f;
+	px[1] = nozzle_x - flame_len * 0.40f; py[1] = cy;
+	px[2] = nozzle_x + 0.5f;         py[2] = cy + half_h * 0.26f;
+	_ui_gp_poly (graphics, ox, cy, ca, sa, px, py, 3, _ui_argb (255, RGB (0xFF, 0xFA, 0xDC)), 0, 0.0f);
+
+	// 3. swept aerodynamic fins (coral-orange accent, drawn behind the fuselage)
+	px[0] = tail_x + body_len * 0.32f; py[0] = cy - half_h * 0.78f;
+	px[1] = tail_x - half_h * 0.75f;   py[1] = cy - half_h * 1.72f;
+	px[2] = tail_x - half_h * 0.22f;   py[2] = cy - half_h * 0.70f;
+	_ui_gp_poly (graphics, ox, cy, ca, sa, px, py, 3, _ui_argb (255, RGB (0xF9, 0x73, 0x16)), edge_argb, 0.8f);
+
+	px[0] = tail_x + body_len * 0.32f; py[0] = cy + half_h * 0.78f;
+	px[1] = tail_x - half_h * 0.75f;   py[1] = cy + half_h * 1.72f;
+	px[2] = tail_x - half_h * 0.22f;   py[2] = cy + half_h * 0.70f;
+	_ui_gp_poly (graphics, ox, cy, ca, sa, px, py, 3, _ui_argb (255, RGB (0xF9, 0x73, 0x16)), edge_argb, 0.8f);
+
+	// 4. engine nozzle bell
+	px[0] = tail_x + 0.5f; py[0] = cy - half_h * 0.58f;
+	px[1] = nozzle_x;      py[1] = cy - half_h * 0.76f;
+	px[2] = nozzle_x;      py[2] = cy + half_h * 0.76f;
+	px[3] = tail_x + 0.5f; py[3] = cy + half_h * 0.58f;
+	_ui_gp_poly (graphics, ox, cy, ca, sa, px, py, 4, _ui_argb (255, RGB (0x33, 0x41, 0x55)), 0, 0.0f);
+
+	// 5. streamlined pure-white symmetric fuselage (7-point capsule)
+	px[0] = nose_x;                    py[0] = cy;
+	px[1] = nose_x - nose_len;         py[1] = cy - half_h * 0.88f;
+	px[2] = tail_x + body_len * 0.22f; py[2] = cy - half_h;
+	px[3] = tail_x;                    py[3] = cy - half_h * 0.72f;
+	px[4] = tail_x;                    py[4] = cy + half_h * 0.72f;
+	px[5] = tail_x + body_len * 0.22f; py[5] = cy + half_h;
+	px[6] = nose_x - nose_len;         py[6] = cy + half_h * 0.88f;
+	_ui_gp_poly (graphics, ox, cy, ca, sa, px, py, 7, _ui_argb (255, RGB (0xFF, 0xFF, 0xFF)), edge_argb, 0.8f);
+
+	// 6. coral-orange nose cone tip (instant visual recognition at small DPI)
+	px[0] = nose_x;                       py[0] = cy;
+	px[1] = nose_x - nose_len * 0.82f;    py[1] = cy - half_h * 0.74f;
+	px[2] = nose_x - nose_len * 0.82f;    py[2] = cy + half_h * 0.74f;
+	_ui_gp_poly (graphics, ox, cy, ca, sa, px, py, 3, _ui_argb (255, RGB (0xF9, 0x73, 0x16)), 0, 0.0f);
+
+	// 7. glowing cyan cockpit porthole + specular white glint
+	win_r = (FLOAT)_r_dc_getdpi (16, dpi) * 0.1f;
+	win_cx = tail_x + body_len * 0.54f;
+	win_cy = cy;
+	_ui_gp_rotate (ox, cy, ca, sa, &win_cx, &win_cy);
+	_ui_gp_fill_circle (graphics, win_cx, win_cy, win_r + 0.7f, _ui_argb (255, RGB (0x1E, 0x3A, 0x8A)));
+	_ui_gp_fill_circle (graphics, win_cx, win_cy, win_r, _ui_argb (255, RGB (0x38, 0xBD, 0xF8)));
+	_ui_gp_fill_circle (graphics, win_cx + win_r * 0.22f, win_cy - win_r * 0.25f, win_r * 0.34f, _ui_argb (240, RGB (0xFF, 0xFF, 0xFF)));
 }
 
 static VOID _ui_gp_ring (
@@ -829,7 +942,8 @@ static VOID _ui_invalidate_button (
 		InvalidateRect (hwnd_main, &g_ui.clean_btn_rect, FALSE);
 }
 
-// Animate the progress line towards the given target fraction (easeOutCubic).
+// Animate the progress & rocket towards target fraction with smooth momentum
+// so consecutive stages feel continuously accelerating instead of stopping dead.
 static VOID _ui_anim_to (
 	_In_ HWND hwnd_main,
 	_In_ FLOAT target,
@@ -838,7 +952,7 @@ static VOID _ui_anim_to (
 {
 	ULONGLONG start;
 	FLOAT from = g_ui.line_frac;
-	FLOAT t, ease;
+	FLOAT t, ease, vel;
 
 	if (!hwnd_main || !IsWindowVisible (hwnd_main))
 	{
@@ -864,10 +978,13 @@ static VOID _ui_anim_to (
 		if (t > 1.0f)
 			t = 1.0f;
 
-		ease = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+		// smoothstep blended with slight forward acceleration bias
+		ease = t * t * (3.0f - 2.0f * t);
+		vel = 4.0f * t * (1.0f - t);	// peaks at 1.0 mid-stride
 
 		g_ui.line_frac = from + (target - from) * ease;
-		g_ui.anim_tick++;	// makes the exhaust flicker between frames
+		g_ui.rocket_boost = 0.35f + 0.50f * (g_ui.line_frac > 1.0f ? 1.0f : g_ui.line_frac) + 0.35f * vel;
+		g_ui.anim_tick++;
 
 		_ui_invalidate_button (hwnd_main);
 		UpdateWindow (hwnd_main);
@@ -882,7 +999,60 @@ static VOID _ui_anim_to (
 	g_ui.line_frac = target;
 }
 
-// Fade the clean button from "busy" into the "done" color.
+// Final turbo boost: ignite full afterburner and accelerate exponentially
+// (easeInCubic) off the right edge of the button before transitioning to green.
+static VOID _ui_anim_launch (
+	_In_ HWND hwnd_main
+)
+{
+	ULONGLONG start;
+	FLOAT from = g_ui.line_frac;
+	FLOAT target = 1.26f;
+	FLOAT t, ease;
+
+	if (!hwnd_main || !IsWindowVisible (hwnd_main))
+	{
+		g_ui.line_frac = target;
+		g_ui.rocket_launching = FALSE;
+		return;
+	}
+
+	if (from < 0.85f)
+		_ui_anim_to (hwnd_main, 0.92f, UI_ANIM_MS);
+
+	from = g_ui.line_frac;
+	g_ui.rocket_launching = TRUE;
+	start = GetTickCount64 ();
+
+	for (;;)
+	{
+		t = (FLOAT)(GetTickCount64 () - start) / (FLOAT)UI_ANIM_LAUNCH_MS;
+
+		if (t > 1.0f)
+			t = 1.0f;
+
+		// exponential launch-off (t^2.5 approximated cleanly as t*t*(0.35 + 0.65*t))
+		ease = t * t * (0.35f + 0.65f * t);
+
+		g_ui.line_frac = from + (target - from) * ease;
+		g_ui.rocket_boost = 0.90f + 1.05f * t;
+		g_ui.anim_tick++;
+
+		_ui_invalidate_button (hwnd_main);
+		UpdateWindow (hwnd_main);
+		_ui_pump_paint ();
+
+		if (t >= 1.0f)
+			break;
+
+		Sleep (UI_ANIM_FRAME_MS);
+	}
+
+	g_ui.line_frac = target;
+	g_ui.rocket_launching = FALSE;
+}
+
+// Fade the clean button from "busy" into the "done" emerald color with a soft shimmer.
 static VOID _ui_fade_done (
 	_In_ HWND hwnd_main
 )
@@ -900,11 +1070,13 @@ static VOID _ui_fade_done (
 	for (;;)
 	{
 		FLOAT t = (FLOAT)(GetTickCount64 () - start) / (FLOAT)UI_ANIM_FADE_MS;
+		FLOAT inv;
 
 		if (t > 1.0f)
 			t = 1.0f;
 
-		g_ui.done_fade = t;
+		inv = 1.0f - t;
+		g_ui.done_fade = 1.0f - inv * inv * inv;	// easeOutCubic
 
 		_ui_invalidate_button (hwnd_main);
 		UpdateWindow (hwnd_main);
@@ -930,8 +1102,8 @@ VOID _ui_notify_cleaned (
 {
 	WCHAR size_buf[32];
 
-	// complete the progress line first, so it never jumps straight to green
-	_ui_anim_to (hwnd_main, 1.0f, UI_ANIM_MS);
+	// final rocket afterburner sprint cleanly off the right edge before going green
+	_ui_anim_launch (hwnd_main);
 
 	g_ui.clean_state = UI_CLEAN_DONE;
 	g_ui.done_fade = 0.0f;
@@ -974,6 +1146,8 @@ VOID _ui_on_timer (
 		g_ui.clean_stage_total = 0;
 		g_ui.line_frac = 0.0f;
 		g_ui.done_fade = 0.0f;
+		g_ui.rocket_boost = 0.0f;
+		g_ui.rocket_launching = FALSE;
 
 		if (IsWindowVisible (hwnd_main))
 			_ui_invalidate_button (hwnd_main);
@@ -997,8 +1171,11 @@ VOID _ui_clean_begin (
 
 	g_ui.clean_stage = 0;
 	g_ui.clean_stage_total = total;
-	g_ui.line_frac = 0.0f;
+	g_ui.line_frac = 0.04f;
 	g_ui.done_fade = 1.0f;
+	g_ui.rocket_boost = 0.40f;
+	g_ui.rocket_launching = FALSE;
+	g_ui.anim_tick = 0;
 
 	if (hwnd_main && IsWindowVisible (hwnd_main))
 	{
@@ -1007,7 +1184,9 @@ VOID _ui_clean_begin (
 	}
 }
 
-// Advance the thin progress line by one finished cleanup stage.
+// Advance the rocket & progress rail by one finished cleanup stage.
+// Cap stage progress at 0.92f so the final turbo sprint in _ui_notify_cleaned
+// always has dramatic runway to accelerate past 1.0f.
 VOID _ui_clean_stage (
 	_In_opt_ HWND hwnd_main
 )
@@ -1016,7 +1195,11 @@ VOID _ui_clean_stage (
 		g_ui.clean_stage++;
 
 	if (g_ui.clean_stage_total > 0)
-		_ui_anim_to (hwnd_main, (FLOAT)g_ui.clean_stage / (FLOAT)g_ui.clean_stage_total, UI_ANIM_MS);
+	{
+		FLOAT stage_target = 0.04f + 0.88f * ((FLOAT)g_ui.clean_stage / (FLOAT)g_ui.clean_stage_total);
+
+		_ui_anim_to (hwnd_main, stage_target, UI_ANIM_MS);
+	}
 	else if (hwnd_main && IsWindowVisible (hwnd_main))
 	{
 		_ui_invalidate_button (hwnd_main);
@@ -1088,10 +1271,10 @@ VOID _ui_main_paint (
 
 	if (g_ui.clean_state == UI_CLEAN_DONE)
 	{
-		// fade from the busy blue into the emerald feedback color
+		// fade from the charged electric blue into the emerald completion color
 		clr_btn = _ui_blend (
 			RGB (0x05, 0x96, 0x69),
-			is_dark ? RGB (0x1E, 0x40, 0xAF) : RGB (0x37, 0x41, 0x51),
+			is_dark ? RGB (0x25, 0x63, 0xEB) : RGB (0x1D, 0x4E, 0xD8),
 			g_ui.done_fade
 		);
 
@@ -1099,7 +1282,7 @@ VOID _ui_main_paint (
 	}
 	else if (g_ui.clean_state == UI_CLEAN_BUSY)
 	{
-		clr_btn = is_dark ? RGB (0x1E, 0x40, 0xAF) : RGB (0x37, 0x41, 0x51);
+		clr_btn = is_dark ? RGB (0x16, 0x25, 0x5A) : RGB (0x1E, 0x29, 0x3B);
 		btn_label = L"\u6B63\u5728\u6E05\u7406...";
 	}
 	else
@@ -1362,83 +1545,191 @@ VOID _ui_main_paint (
 
 	if (gp)
 	{
+		FLOAT bx = (FLOAT)g_ui.clean_btn_rect.left;
+		FLOAT by = (FLOAT)g_ui.clean_btn_rect.top;
+		FLOAT bw = (FLOAT)(g_ui.clean_btn_rect.right - g_ui.clean_btn_rect.left);
+		FLOAT bh = (FLOAT)(g_ui.clean_btn_rect.bottom - g_ui.clean_btn_rect.top);
+		FLOAT br = (FLOAT)_r_dc_getdpi (8, dpi);
+
 		_ui_gp_round_rect (
 			gp,
-			(FLOAT)g_ui.clean_btn_rect.left,
-			(FLOAT)g_ui.clean_btn_rect.top,
-			(FLOAT)(g_ui.clean_btn_rect.right - g_ui.clean_btn_rect.left),
-			(FLOAT)(g_ui.clean_btn_rect.bottom - g_ui.clean_btn_rect.top),
-			(FLOAT)_r_dc_getdpi (8, dpi),
+			bx,
+			by,
+			bw,
+			bh,
+			br,
 			_ui_argb (255, clr_btn),
 			0,
 			0.0f
 		);
+
+		// subtle emerald completion shimmer sweep as the button transitions to done
+		if (g_ui.clean_state == UI_CLEAN_DONE && g_ui.done_fade > 0.02f && g_ui.done_fade < 0.98f)
+		{
+			if (_ui_gp_clip_round_rect (gp, bx, by, bw, bh, br))
+			{
+				FLOAT sw_w = (FLOAT)_r_dc_getdpi (54, dpi);
+				FLOAT sw_x = bx - sw_w + (bw + sw_w * 2.0f) * g_ui.done_fade;
+				FLOAT px[4], py[4];
+				FLOAT slant = (FLOAT)_r_dc_getdpi (14, dpi);
+
+				px[0] = sw_x + slant;        py[0] = by;
+				px[1] = sw_x + sw_w + slant; py[1] = by;
+				px[2] = sw_x + sw_w;         py[2] = by + bh;
+				px[3] = sw_x;                py[3] = by + bh;
+				_ui_gp_poly (gp, bx, by, 1.0f, 0.0f, px, py, 4, _ui_argb (48, RGB (0xFF, 0xFF, 0xFF)), 0, 0.0f);
+
+				g_ui.gp.fn_ResetClip (gp);
+			}
+		}
 	}
 
 	if (g_ui.clean_state == UI_CLEAN_BUSY)
 	{
+		FLOAT bx = (FLOAT)g_ui.clean_btn_rect.left;
+		FLOAT by = (FLOAT)g_ui.clean_btn_rect.top;
+		FLOAT bw = (FLOAT)(g_ui.clean_btn_rect.right - g_ui.clean_btn_rect.left);
+		FLOAT bh = (FLOAT)(g_ui.clean_btn_rect.bottom - g_ui.clean_btn_rect.top);
+		FLOAT br = (FLOAT)_r_dc_getdpi (8, dpi);
 		INT line_inset = _r_dc_getdpi (12, dpi);
-		LONG line_h = _r_dc_getdpi (3, dpi);
-		LONG line_x0 = g_ui.clean_btn_rect.left + line_inset;
-		LONG line_x1 = g_ui.clean_btn_rect.right - line_inset;
-		LONG line_y = g_ui.clean_btn_rect.bottom - _r_dc_getdpi (9, dpi);
-		LONG fill_w;
-		COLORREF clr_line_bg = _ui_blend (RGB (0xFF, 0xFF, 0xFF), clr_btn, 0.16f);
-		COLORREF clr_line_fg = _ui_blend (RGB (0xFF, 0xFF, 0xFF), clr_btn, 0.88f);
+		FLOAT line_h = (FLOAT)_r_dc_getdpi (28, dpi) * 0.1f;
+		FLOAT line_x0 = bx + (FLOAT)line_inset;
+		FLOAT line_x1 = bx + bw - (FLOAT)line_inset;
+		FLOAT rail_cy = by + bh - (FLOAT)_r_dc_getdpi (85, dpi) * 0.1f;
+		FLOAT line_y = rail_cy - line_h * 0.5f;
+		FLOAT track_w = line_x1 - line_x0;
+		FLOAT clamped_frac = g_ui.line_frac < 0.0f ? 0.0f : (g_ui.line_frac > 1.0f ? 1.0f : g_ui.line_frac);
+		FLOAT nose_x = line_x0 + track_w * g_ui.line_frac;
+		FLOAT sweep_w = (nose_x - bx) - (FLOAT)_r_dc_getdpi (4, dpi);
+		COLORREF clr_sweep = is_dark ? RGB (0x25, 0x63, 0xEB) : RGB (0x1D, 0x4E, 0xD8);
 		RECT r_txt = g_ui.clean_btn_rect;
 
-		// keep the caption above the thin progress line
-		r_txt.bottom = line_y - _r_dc_getdpi (2, dpi);
+		// keep the caption cleanly separated above the horizontal rocket lane
+		r_txt.top += _r_dc_getdpi (1, dpi);
+		r_txt.bottom = (LONG)(rail_cy - (FLOAT)_r_dc_getdpi (5, dpi));
 
-		if (gp && line_x1 > line_x0)
+		if (gp && track_w > 4.0f)
 		{
+			BOOLEAN clipped = _ui_gp_clip_round_rect (gp, bx, by, bw, bh, br);
 
+			// 1. full-height luminous electric-blue sweep fill behind the rocket
+			if (sweep_w > 1.0f)
+			{
+				FLOAT sw_draw = sweep_w > bw ? bw : sweep_w;
+				FLOAT glow_x = bx + sw_draw;
+				FLOAT g1 = (FLOAT)_r_dc_getdpi (64, dpi);
+				FLOAT g2 = (FLOAT)_r_dc_getdpi (34, dpi);
+				FLOAT g3 = (FLOAT)_r_dc_getdpi (14, dpi);
+
+				_ui_gp_round_rect (gp, bx, by, sw_draw, bh, 0.0f, _ui_argb (230, clr_sweep), 0, 0.0f);
+
+				// soft layered cyan wake right behind the rocket head
+				if (glow_x > bx)
+				{
+					_ui_gp_round_rect (gp, glow_x - g1, by, g1, bh, 0.0f, _ui_argb (24, RGB (0x38, 0xBD, 0xF8)), 0, 0.0f);
+					_ui_gp_round_rect (gp, glow_x - g2, by, g2, bh, 0.0f, _ui_argb (40, RGB (0x38, 0xBD, 0xF8)), 0, 0.0f);
+					_ui_gp_round_rect (gp, glow_x - g3, by, g3, bh, 0.0f, _ui_argb (58, RGB (0x7D, 0xD3, 0xFC)), 0, 0.0f);
+				}
+			}
+
+			// 2. horizontal aerodynamic speed streaks streaming leftward
+			{
+				static const FLOAT streak_y_frac[4] = { 0.22f, 0.42f, 0.62f, 0.80f };
+				static const INT streak_len_dp[4] = { 26, 18, 34, 22 };
+				static const INT streak_spd_dp[4] = { 7, 10, 8, 12 };
+				INT s;
+				FLOAT boost_mul = g_ui.rocket_launching ? 1.85f : (0.85f + g_ui.rocket_boost * 0.55f);
+
+				for (s = 0; s < 4; s++)
+				{
+					FLOAT slen = (FLOAT)_r_dc_getdpi (streak_len_dp[s], dpi) * (g_ui.rocket_launching ? 1.45f : 1.0f);
+					FLOAT span = bw + slen;
+					FLOAT step = (FLOAT)_r_dc_getdpi (streak_spd_dp[s], dpi) * boost_mul;
+					FLOAT offset = (FLOAT)((ULONG)(g_ui.anim_tick * (ULONG)(step > 1.0f ? step : 1.0f) + (ULONG)(s * 97)) % (ULONG)(span > 1.0f ? span : 1.0f));
+					FLOAT sx = bx + bw - offset;
+					FLOAT sy = by + bh * streak_y_frac[s];
+					FLOAT sh = (FLOAT)_r_dc_getdpi (12, dpi) * 0.1f;
+					BYTE alpha = (BYTE)(g_ui.rocket_launching ? (64 + (s % 2) * 32) : (34 + (s % 2) * 20));
+
+					_ui_gp_round_rect (gp, sx, sy, slen, sh, sh * 0.5f, _ui_argb (alpha, RGB (0xE0, 0xF2, 0xFE)), 0, 0.0f);
+				}
+			}
+
+			// 3. bottom plasma track rail + glowing exhaust wake
 			_ui_gp_round_rect (
 				gp,
-				(FLOAT)line_x0,
-				(FLOAT)line_y,
-				(FLOAT)(line_x1 - line_x0),
-				(FLOAT)line_h,
-				(FLOAT)line_h / 2.0f,
-				_ui_argb (255, clr_line_bg),
+				line_x0,
+				line_y,
+				track_w,
+				line_h,
+				line_h * 0.5f,
+				_ui_argb (46, RGB (0xFF, 0xFF, 0xFF)),
 				0,
 				0.0f
 			);
 
-			fill_w = (LONG)((FLOAT)(line_x1 - line_x0) * g_ui.line_frac);
-
-			if (fill_w > line_h)
 			{
-				_ui_gp_round_rect (
-					gp,
-					(FLOAT)line_x0,
-					(FLOAT)line_y,
-					(FLOAT)fill_w,
-					(FLOAT)line_h,
-					(FLOAT)line_h / 2.0f,
-					_ui_argb (255, clr_line_fg),
-					0,
-					0.0f
-				);
+				FLOAT rail_end = nose_x - (FLOAT)_r_dc_getdpi (14, dpi);
+				FLOAT fill_w = rail_end - line_x0;
+
+				if (g_ui.rocket_launching)
+					fill_w = track_w * clamped_frac;
+
+				if (fill_w > track_w)
+					fill_w = track_w;
+
+				if (fill_w > line_h)
+				{
+					FLOAT bloom_h = line_h + (FLOAT)_r_dc_getdpi (3, dpi);
+
+					// soft cyan plasma bloom
+					_ui_gp_round_rect (
+						gp,
+						line_x0,
+						rail_cy - bloom_h * 0.5f,
+						fill_w,
+						bloom_h,
+						bloom_h * 0.5f,
+						_ui_argb (g_ui.rocket_launching ? 120 : 82, RGB (0x38, 0xBD, 0xF8)),
+						0,
+						0.0f
+					);
+
+					// crisp white-cyan core rail
+					_ui_gp_round_rect (
+						gp,
+						line_x0,
+						line_y,
+						fill_w,
+						line_h,
+						line_h * 0.5f,
+						_ui_argb (242, RGB (0xE0, 0xF2, 0xFE)),
+						0,
+						0.0f
+					);
+				}
 			}
 
-			// the little rocket sits at the head of the trail and leads the way
+			// 4. sleek horizontal aerodynamic rocket at the head of the plasma trail
 			if (g_ui.clean_stage_total > 0)
 			{
 				_ui_gp_rocket (
 					gp,
-					(FLOAT)line_x0 + (FLOAT)fill_w + (FLOAT)_r_dc_getdpi (7, dpi),
-					(FLOAT)line_y + (FLOAT)line_h * 0.5f,
+					nose_x + (FLOAT)_r_dc_getdpi (6, dpi),
+					rail_cy,
 					dpi,
 					g_ui.anim_tick,
-					_ui_argb (255, RGB (0xFF, 0xFF, 0xFF)),
-					_ui_argb (255, clr_btn),
-					_ui_argb (255, clr_btn)
+					g_ui.rocket_boost,
+					g_ui.rocket_launching,
+					_ui_argb (220, RGB (0x17, 0x25, 0x54))
 				);
 			}
+
+			if (clipped)
+				g_ui.gp.fn_ResetClip (gp);
 		}
 
-		// caption and stage counter are drawn last so the rocket never covers them
+		// caption and stage counter sit cleanly in the upper band above the rocket
 		_ui_draw_text (hdc, f_btn, RGB (0xFF, 0xFF, 0xFF), btn_label, &r_txt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
 		if (g_ui.clean_stage_total > 0)
@@ -1447,10 +1738,10 @@ VOID _ui_main_paint (
 			RECT r_stg = r_txt;
 
 			r_stg.left = r_stg.right - _r_dc_getdpi (64, dpi);
-			r_stg.right -= _r_dc_getdpi (16, dpi);
+			r_stg.right -= _r_dc_getdpi (14, dpi);
 
 			_r_str_printf (stg, RTL_NUMBER_OF (stg), L"%lu/%lu", g_ui.clean_stage, g_ui.clean_stage_total);
-			_ui_draw_text (hdc, f_sub, _ui_blend (RGB (0xFF, 0xFF, 0xFF), clr_btn, 0.74f), stg, &r_stg, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+			_ui_draw_text (hdc, f_sub, RGB (0xE0, 0xF2, 0xFE), stg, &r_stg, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 		}
 	}
 	else
